@@ -48,25 +48,56 @@ const TYPES = ['인물', '세계관', '세력·소속', '능력·아이템', '�
 const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
 const GRAD = `linear-gradient(135deg, ${VIOLET}, ${MAGENTA})`;
 
-const EMPTY = { title: '화란세월의 세월들', roadmap: [], lore: [], logs: [], scanText: '' };
+const SITE_TITLE = '화란세월의 세월들';
+const EMPTY = { title: '새 작품', roadmap: [], lore: [], logs: [], scanText: '' };
 /* 이전 버전에서 자동 저장된 예시 데이터를 걸러 내기 위한 값 */
 const OLD_TITLE = '하늘을 나는 법을 잊은 당신에게';
 const EXAMPLE_IDS = ['r1', 'r2', 'r3', 'l1', 'l2', 'l3', 'l4', 'g1'];
 
-function loadData() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const d = JSON.parse(raw);
-      if (d && Array.isArray(d.roadmap) && Array.isArray(d.lore) && Array.isArray(d.logs)) {
-        const keep = (x) => !EXAMPLE_IDS.includes(x.id);
-        return { ...EMPTY, ...d, title: !d.title || d.title === OLD_TITLE ? EMPTY.title : d.title, roadmap: d.roadmap.filter(keep), lore: d.lore.filter(keep), logs: d.logs.filter(keep) };
-      }
-    }
-  } catch (e) {}
-  return EMPTY;
+/* ---------- 여러 작품 저장소 ---------- */
+const META_KEY = 'webnovel-dashboard-meta-v2';
+const projKey = (id) => 'webnovel-dashboard-p-' + id;
+const projBannerKey = (id) => 'webnovel-dashboard-pb-' + id;
+let BOOT = null;
+function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+function readBanner(id) { try { return localStorage.getItem(projBannerKey(id)) || ''; } catch (e) { return ''; } }
+function normData(d, fallbackTitle) {
+  d = d && typeof d === 'object' ? d : {};
+  return { ...EMPTY, ...d, title: S(d.title).trim() || fallbackTitle || EMPTY.title, roadmap: A(d.roadmap), lore: A(d.lore), logs: A(d.logs), scanText: S(d.scanText) };
 }
-function loadBanner() { try { return localStorage.getItem(BANNER_KEY) || ''; } catch (e) { return ''; } }
+const isProjectData = (o) => !!o && Array.isArray(o.roadmap) && Array.isArray(o.lore) && Array.isArray(o.logs);
+/* 단일 작품 시절(v1)에 저장된 데이터 */
+function loadLegacy() {
+  const d = readJson(KEY);
+  if (!isProjectData(d)) return null;
+  const keep = (x) => !EXAMPLE_IDS.includes(x.id);
+  return normData({ ...d, title: !d.title || d.title === OLD_TITLE ? EMPTY.title : d.title, roadmap: d.roadmap.filter(keep), lore: d.lore.filter(keep), logs: d.logs.filter(keep) });
+}
+function initMeta() {
+  const m = readJson(META_KEY);
+  if (m && Array.isArray(m.list)) {
+    const list = m.list.filter((x) => x && x.id);
+    if (list.length) return { activeId: list.some((x) => x.id === m.activeId) ? m.activeId : list[0].id, list };
+  }
+  /* 처음 열 때: 기존 단일 작품 데이터를 첫 번째 작품으로 옮긴다 (원본 v1 키는 지우지 않고 남겨 둠) */
+  const id = uid();
+  const data = loadLegacy() || normData(EMPTY);
+  let banner = '';
+  try { banner = localStorage.getItem(BANNER_KEY) || ''; } catch (e) {}
+  const meta = { activeId: id, list: [{ id, title: data.title }] };
+  BOOT = { id, data, banner };
+  try {
+    localStorage.setItem(projKey(id), JSON.stringify(data));
+    if (banner) localStorage.setItem(projBannerKey(id), banner);
+    localStorage.setItem(META_KEY, JSON.stringify(meta));
+  } catch (e) {}
+  return meta;
+}
+function loadProject(id) {
+  const d = readJson(projKey(id));
+  if (!d && BOOT && BOOT.id === id) return { id, data: BOOT.data, banner: BOOT.banner };
+  return { id, data: normData(d), banner: readBanner(id) };
+}
 
 /* ---------- icons (lucide 스타일 인라인 SVG) ---------- */
 const P = {
@@ -671,19 +702,31 @@ function LogForm({ init, onSave, onClose }) {
 }
 
 /* ---------- 백업 / 복원 ---------- */
-function BackupModal({ data, onImport, onClose, initTab }) {
+function BackupModal({ meta, cur, onImport, onClose, initTab }) {
   const [tab, setTab] = useState(initTab);
+  const [scope, setScope] = useState('all');
+  const [withBanner, setWithBanner] = useState(false);
   const [msg, setMsg] = useState('');
   const [paste, setPaste] = useState('');
   const [pending, setPending] = useState(null);
+  const [mode, setMode] = useState('add');
   const fileRef = useRef(null);
-  const json = useMemo(() => JSON.stringify(data, null, 2), [data]);
+  const json = useMemo(() => {
+    const ids = scope === 'all' ? meta.list.map((x) => x.id) : [cur.id];
+    const projects = ids.map((id) => {
+      const isCur = id === cur.id;
+      const p = { id, data: isCur ? cur.data : normData(readJson(projKey(id))) };
+      if (withBanner) { const b = isCur ? cur.banner : readBanner(id); if (b) p.banner = b; }
+      return p;
+    });
+    return JSON.stringify({ format: 'webnovel-dashboard', version: 2, exportedAt: new Date().toISOString(), activeId: cur.id, projects }, null, 2);
+  }, [scope, withBanner, meta, cur]);
 
   const save = () => {
     try {
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
       const a = document.createElement('a');
-      a.href = url; a.download = '웹소설-백업.json';
+      a.href = url; a.download = scope === 'all' ? '웹소설-백업-전체작품.json' : '웹소설-백업-현재작품.json';
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 3000);
       setMsg('파일 저장을 요청했습니다. 아이패드에서는 사파리의 다운로드 목록(파일 앱)에서 확인하세요.');
@@ -693,18 +736,24 @@ function BackupModal({ data, onImport, onClose, initTab }) {
     try { await navigator.clipboard.writeText(json); setMsg('복사했습니다. 메모 앱 등에 붙여넣어 보관하세요.'); }
     catch (e) { setMsg('복사가 막혔습니다. 아래 칸의 글을 직접 길게 눌러 복사하세요.'); }
   };
-  const parse = (s) => {
+  const parse = (str) => {
     try {
-      const d = JSON.parse(s);
-      if (!d || !Array.isArray(d.roadmap) || !Array.isArray(d.lore) || !Array.isArray(d.logs)) throw new Error('형식');
-      setPending(d); setMsg('');
+      const o = JSON.parse(str);
+      let list = null, legacy = false;
+      if (o && Array.isArray(o.projects)) {
+        list = o.projects.map((p) => { const src = p && (p.data || p); return isProjectData(src) ? { data: normData(src), banner: typeof (p && p.banner) === 'string' ? p.banner : '' } : null; }).filter(Boolean);
+      } else if (isProjectData(o)) {
+        list = [{ data: normData(o), banner: '' }]; legacy = true;
+      }
+      if (!list || !list.length) throw new Error('형식');
+      setPending({ list, legacy }); setMode('add'); setMsg('');
     } catch (e) { setPending(null); setMsg('올바른 백업 JSON이 아닙니다.'); }
   };
   const readFile = (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     const r = new FileReader();
-    r.onload = () => { const s = String(r.result || ''); setPaste(s); parse(s); };
+    r.onload = () => { const str = String(r.result || ''); setPaste(str); parse(str); };
     r.readAsText(file);
     e.target.value = '';
   };
@@ -716,14 +765,26 @@ function BackupModal({ data, onImport, onClose, initTab }) {
           <StatusBtn key={k} active={tab === k} color={PERI} className="!min-h-[44px]" onClick={() => { setTab(k); setMsg(''); }}>{n}</StatusBtn>
         ))}
       </div>
-      <div className="sub mb-3 text-sm">배너 이미지는 용량이 커서 백업에 포함되지 않습니다.</div>
       {tab === 'out' ? (
         <div className="space-y-3">
+          <Field label="내보낼 범위">
+            <div className="flex gap-2">
+              <StatusBtn active={scope === 'all'} color={GOLD} className="!min-h-[48px]" onClick={() => setScope('all')}>전체 작품 ({meta.list.length}개)</StatusBtn>
+              <StatusBtn active={scope === 'current'} color={GOLD} className="!min-h-[48px]" onClick={() => setScope('current')}>현재 작품만</StatusBtn>
+            </div>
+          </Field>
+          <Field label="배너 이미지">
+            <div className="flex gap-2">
+              <StatusBtn active={!withBanner} color={PERI} className="!min-h-[48px]" onClick={() => setWithBanner(false)}>포함 안 함 (가벼움)</StatusBtn>
+              <StatusBtn active={withBanner} color={PERI} className="!min-h-[48px]" onClick={() => setWithBanner(true)}>직접 올린 배너 포함</StatusBtn>
+            </div>
+          </Field>
+          <div className="sub text-sm">API 키는 안전을 위해 백업에 포함되지 않습니다. 배너를 포함하면 파일이 커질 수 있어요.</div>
           <div className="flex flex-wrap gap-2">
             <Btn kind="primary" onClick={save}><Icon name="download" /> JSON 파일로 저장</Btn>
             <Btn kind="ghost" onClick={copy}><Icon name="copy" /> 전체 복사</Btn>
           </div>
-          <textarea readOnly className={inputCls + ' font-mono text-sm'} rows={10} value={json} onFocus={(e) => e.target.select()} />
+          <textarea readOnly className={inputCls + ' font-mono text-sm'} rows={9} value={json} onFocus={(e) => e.target.select()} />
         </div>
       ) : (
         <div className="space-y-3">
@@ -732,10 +793,18 @@ function BackupModal({ data, onImport, onClose, initTab }) {
           <textarea className={inputCls + ' font-mono text-sm'} rows={8} value={paste} onChange={(e) => { setPaste(e.target.value); setPending(null); }} placeholder="또는 백업 JSON을 여기에 붙여넣으세요." />
           <Btn kind="lav" disabled={!paste.trim()} onClick={() => parse(paste)}>내용 확인</Btn>
           {pending && (
-            <div className="rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-4">
-              <div className="text-base font-semibold" style={{ color: GOLD }}>로드맵 {pending.roadmap.length} · 설정 {pending.lore.length} · 회차 {pending.logs.length}개를 불러옵니다. 현재 데이터는 덮어써집니다.</div>
-              <div className="mt-3 flex gap-2">
-                <Btn kind="primary" onClick={() => { onImport(pending); onClose(); }}>덮어쓰고 불러오기</Btn>
+            <div className="space-y-3 rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-4">
+              <div className="text-base font-semibold" style={{ color: GOLD }}>
+                작품 {pending.list.length}개를 찾았습니다: {pending.list.map((p) => p.data.title).join(' / ')}
+                <div className="mt-1 text-sm font-normal" style={{ color: '#E4DDF6' }}>{pending.list.map((p) => '아크 ' + p.data.roadmap.length + ' · 설정 ' + p.data.lore.length + ' · 회차 ' + p.data.logs.length).join('  |  ')}</div>
+              </div>
+              <div className="flex gap-2">
+                <StatusBtn active={mode === 'add'} color={PERI} className="!min-h-[48px]" onClick={() => setMode('add')}>{pending.legacy ? '새 작품으로 추가' : '기존 작품은 두고 추가'}</StatusBtn>
+                <StatusBtn active={mode === 'replace'} color={GOLD} className="!min-h-[48px]" onClick={() => setMode('replace')}>{pending.legacy ? '현재 작품 내용 교체' : '기존 작품 전부 교체'}</StatusBtn>
+              </div>
+              {mode === 'replace' && <div className="rounded-xl border border-rose-300/30 bg-rose-400/10 p-3 text-sm font-semibold text-rose-200">{pending.legacy ? '현재 작품의 로드맵·설정집·회차 로그가 이 파일의 내용으로 바뀝니다.' : '지금 있는 작품 ' + meta.list.length + '개가 모두 삭제되고 이 파일의 작품으로 바뀝니다.'}</div>}
+              <div className="flex gap-2">
+                <Btn kind={mode === 'replace' ? 'danger' : 'primary'} onClick={() => { onImport(pending.list, mode, pending.legacy); onClose(); }}>{mode === 'replace' ? '덮어쓰고 불러오기' : '추가로 불러오기'}</Btn>
                 <Btn onClick={() => setPending(null)}>취소</Btn>
               </div>
             </div>
@@ -1214,6 +1283,59 @@ function BulkModal({ data, setData, ai, openSettings, onClose, onDone }) {
   );
 }
 
+/* ---------- 작품 추가 / 관리 ---------- */
+function NewProjectModal({ onCreate, onClose }) {
+  const [t, setT] = useState('');
+  const go = () => { onCreate(t.trim() || '새 작품'); onClose(); };
+  return (
+    <Modal title="새 작품 추가" onClose={onClose}>
+      <div className="space-y-4">
+        <Field label="작품 제목"><input autoFocus className={inputCls} value={t} onChange={(e) => setT(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') go(); }} placeholder="예: 새 작품 제목" /></Field>
+        <p className="sub text-sm leading-relaxed">로드맵, 설정집, 회차별 로그, 배너 이미지가 이 작품 전용으로 따로 저장됩니다. API 키는 모든 작품이 함께 씁니다.</p>
+        <div className="flex justify-end gap-2">
+          <Btn onClick={onClose}>취소</Btn>
+          <Btn kind="primary" onClick={go}><Icon name="plus" /> 만들기</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+function ManageModal({ meta, cur, onSwitch, onDelete, onClose }) {
+  const [confirm, setConfirm] = useState(null);
+  const only = meta.list.length <= 1;
+  return (
+    <Modal title="작품 관리" onClose={onClose}>
+      <div className="space-y-3">
+        {meta.list.map((p) => {
+          const isCur = p.id === cur.id;
+          const d = isCur ? cur.data : normData(readJson(projKey(p.id)));
+          return (
+            <div key={p.id} className="glass rounded-2xl p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-bold">{d.title || '(제목 없음)'}</span>
+                {isCur && <Chip color={GOLD}>현재 작품</Chip>}
+              </div>
+              <div className="sub mt-1 text-sm">아크 {d.roadmap.length} · 설정 {d.lore.length} · 회차 {d.logs.length}</div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {!isCur && <Btn kind="lav" className="!min-h-[44px] text-sm" onClick={() => { onSwitch(p.id); onClose(); }}>이 작품으로 전환</Btn>}
+                <Btn kind="danger" className="!min-h-[44px] text-sm" disabled={only} onClick={() => setConfirm(p.id)}><Icon name="trash" size={16} /> 삭제</Btn>
+              </div>
+              {confirm === p.id && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
+                  <span className="text-sm font-semibold text-rose-200">이 작품의 로드맵·설정집·회차·배너가 모두 삭제되며 되돌릴 수 없습니다.</span>
+                  <Btn kind="danger" className="!min-h-[44px] text-sm" onClick={() => { onDelete(p.id); setConfirm(null); }}>삭제</Btn>
+                  <Btn className="!min-h-[44px] text-sm" onClick={() => setConfirm(null)}>취소</Btn>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {only && <div className="sub text-sm">작품이 하나뿐이라 삭제할 수 없습니다.</div>}
+      </div>
+    </Modal>
+  );
+}
+
 /* ---------- 배너 이미지 처리 ---------- */
 function renderScaled(img, maxW, quality) {
   const ratio = Math.min(1, maxW / img.width);
@@ -1225,8 +1347,16 @@ function renderScaled(img, maxW, quality) {
 
 /* ---------- 앱 ---------- */
 function App() {
-  const [data, setData] = useState(loadData);
-  const [banner, setBanner] = useState(loadBanner);
+  const [meta, setMeta] = useState(initMeta);
+  const [cur, setCur] = useState(() => loadProject(meta.activeId));
+  const pid = cur.id;
+  const data = cur.data;
+  const banner = cur.banner;
+  /* 작품을 바꾼 뒤 늦게 도착한 변경이 다른 작품에 섞이지 않도록 id를 확인한다 */
+  const setData = (u) => setCur((c) => (c.id !== pid ? c : { ...c, data: typeof u === 'function' ? u(c.data) : u }));
+  const setBanner = (b) => setCur((c) => (c.id !== pid ? c : { ...c, banner: b }));
+  const [newProj, setNewProj] = useState(false);
+  const [manage, setManage] = useState(false);
   const [bannerMsg, setBannerMsg] = useState('');
   const [tab, setTab] = useState('roadmap');
   const [editTitle, setEditTitle] = useState(false);
@@ -1238,8 +1368,58 @@ function App() {
   const bannerRef = useRef(null);
 
   useEffect(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(data)); setSaved(true); } catch (e) { setSaved(false); }
-  }, [data]);
+    try { localStorage.setItem(projKey(cur.id), JSON.stringify(cur.data)); setSaved(true); } catch (e) { setSaved(false); }
+  }, [cur.data, cur.id]);
+  useEffect(() => {
+    setMeta((m) => {
+      const it = m.list.find((x) => x.id === cur.id);
+      if (!it || it.title === cur.data.title) return m;
+      return { ...m, list: m.list.map((x) => (x.id === cur.id ? { ...x, title: cur.data.title } : x)) };
+    });
+  }, [cur.data.title, cur.id]);
+  useEffect(() => {
+    try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) {}
+  }, [meta]);
+
+  const switchTo = (id) => {
+    if (id === cur.id) return;
+    setCur(loadProject(id));
+    setMeta((m) => ({ ...m, activeId: id }));
+    setLogEdit(null); setEditTitle(false); setBannerMsg('');
+  };
+  const createProject = (title) => {
+    const id = uid();
+    const d = normData({ title }, title);
+    try { localStorage.setItem(projKey(id), JSON.stringify(d)); } catch (e) {}
+    setMeta((m) => ({ activeId: id, list: [...m.list, { id, title }] }));
+    setCur({ id, data: d, banner: '' });
+    setLogEdit(null); setEditTitle(false); setBannerMsg(''); setTab('roadmap');
+  };
+  const deleteProject = (id) => {
+    if (meta.list.length <= 1) return;
+    try { localStorage.removeItem(projKey(id)); localStorage.removeItem(projBannerKey(id)); } catch (e) {}
+    const list = meta.list.filter((x) => x.id !== id);
+    if (id === cur.id) {
+      const nid = list[0].id;
+      setCur(loadProject(nid));
+      setMeta({ activeId: nid, list });
+      setLogEdit(null); setEditTitle(false); setBannerMsg('');
+    } else {
+      setMeta({ ...meta, list });
+    }
+  };
+  const importProjects = (list, mode, legacy) => {
+    if (mode === 'replace' && legacy) { setData(() => ({ ...list[0].data })); return; }
+    const fresh = list.map((p) => ({ id: uid(), data: p.data, banner: p.banner || '' }));
+    if (mode === 'replace') meta.list.forEach((x) => { try { localStorage.removeItem(projKey(x.id)); localStorage.removeItem(projBannerKey(x.id)); } catch (e) {} });
+    fresh.forEach((p) => {
+      try { localStorage.setItem(projKey(p.id), JSON.stringify(p.data)); if (p.banner) localStorage.setItem(projBannerKey(p.id), p.banner); } catch (e) {}
+    });
+    const base = mode === 'replace' ? [] : meta.list;
+    setMeta({ activeId: fresh[0].id, list: [...base, ...fresh.map((p) => ({ id: p.id, title: p.data.title }))] });
+    setCur({ id: fresh[0].id, data: fresh[0].data, banner: fresh[0].banner });
+    setLogEdit(null); setEditTitle(false); setBannerMsg('');
+  };
   const saveAi = (v) => {
     setAi(v);
     try { localStorage.setItem(AI_KEY, JSON.stringify(v)); } catch (e) {}
@@ -1259,7 +1439,7 @@ function App() {
         let url = '', stored = false;
         for (const w of [1600, 1200, 900, 600]) {
           url = renderScaled(img, w, 0.85);
-          try { localStorage.setItem(BANNER_KEY, url); stored = true; break; } catch (err) {}
+          try { localStorage.setItem(projBannerKey(pid), url); stored = true; break; } catch (err) {}
         }
         setBanner(url);
         setBannerMsg(stored ? '배너 이미지를 저장했습니다.' : '저장 공간이 부족해 이번에만 보입니다. 새로고침하면 사라져요.');
@@ -1268,7 +1448,7 @@ function App() {
     };
     r.readAsDataURL(file);
   };
-  const clearBanner = () => { try { localStorage.removeItem(BANNER_KEY); } catch (e) {} setBanner(''); setBannerMsg(''); };
+  const clearBanner = () => { try { localStorage.removeItem(projBannerKey(pid)); } catch (e) {} setBanner(''); setBannerMsg(''); };
 
   const total = data.roadmap.length;
   const done = data.roadmap.filter((r) => r.status === '완료').length;
@@ -1284,7 +1464,7 @@ function App() {
     <div className="mx-auto min-h-screen max-w-4xl pb-24">
       <header className="relative overflow-hidden rounded-b-[28px] border-b border-[#C4B8E5]/20 shadow-2xl shadow-black/40" style={bannerBg}>
         <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(19,15,33,.35) 0%, rgba(38,24,78,.55) 45%, rgba(19,15,33,.92) 100%)' }} />
-        <div className="relative flex min-h-[250px] flex-col justify-between gap-6 px-5 pb-5 pt-4 sm:px-8">
+        <div className="relative flex min-h-[210px] flex-col justify-between gap-6 px-5 pb-5 pt-4 sm:px-8">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="text-xs font-bold tracking-[0.2em]" style={{ color: GOLD }}>WEB NOVEL DASHBOARD</div>
             <div className="flex flex-wrap justify-end gap-2">
@@ -1296,30 +1476,44 @@ function App() {
               <button type="button" className={small} onClick={() => setBackup('in')}><Icon name="upload" size={16} />불러오기</button>
             </div>
           </div>
-          <div>
-            {editTitle ? (
-              <input autoFocus className={inputCls + ' text-xl font-extrabold'} value={data.title}
-                onChange={(e) => setData({ ...data, title: e.target.value })}
-                onBlur={() => setEditTitle(false)} onKeyDown={(e) => { if (e.key === 'Enter') setEditTitle(false); }} />
-            ) : (
-              <button type="button" onClick={() => setEditTitle(true)} className="block max-w-full text-left text-3xl font-extrabold leading-tight sm:text-4xl" style={{ color: TXT, textShadow: '0 2px 18px rgba(19,15,33,.9), 0 0 24px rgba(138,86,226,.6)' }} title="눌러서 제목 수정">
-                {data.title || '제목을 입력하세요'} <span className="ml-1 inline-block align-middle" style={{ color: GOLD }}><Icon name="edit" size={18} /></span>
-              </button>
-            )}
-            <div className="mt-4">
-              <div className="mb-1.5 flex items-center justify-between text-sm font-semibold" style={{ color: TXT, textShadow: '0 1px 8px rgba(19,15,33,.9)' }}>
-                <span>로드맵 진행률 · {done}/{total} 완료</span>
-                <span style={{ color: GOLD }}>{pct}%</span>
-              </div>
-              <div className="h-3.5 w-full overflow-hidden rounded-full border border-[#C4B8E5]/25 bg-[#130F21]/70">
-                <div className="h-full rounded-full transition-all duration-500" style={{ width: pct + '%', background: `linear-gradient(90deg, ${GOLD}, ${PERI})`, boxShadow: `0 0 12px ${GOLD}80` }} />
-              </div>
-            </div>
-            {bannerMsg && <div className="mt-2 text-sm font-semibold" style={{ color: PERI }}>{bannerMsg}</div>}
-            {!saved && <div className="mt-2 text-sm font-semibold text-rose-300">자동 저장이 막혀 있습니다. 백업(내보내기)으로 따로 보관하세요.</div>}
-          </div>
+          <h1 className="text-3xl font-extrabold leading-tight sm:text-4xl" style={{ color: TXT, textShadow: '0 2px 18px rgba(19,15,33,.9), 0 0 24px rgba(138,86,226,.6)' }}>{SITE_TITLE}</h1>
         </div>
       </header>
+
+      {/* ---------- 작품 영역 (사이트 제목과 분리) ---------- */}
+      <section className="glass mx-4 mt-4 rounded-2xl p-4 sm:p-5" aria-label="현재 작품">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold tracking-[0.2em]" style={{ color: GOLD }}>작품</span>
+          <select aria-label="작품 선택" value={cur.id} onChange={(e) => switchTo(e.target.value)} className="min-h-[44px] max-w-full flex-1 rounded-xl border border-[#C4B8E5]/35 bg-[#130F21]/70 px-3 text-base font-bold text-[#F2EFFB] focus:outline-none focus:ring-2 focus:ring-[#A5B4FC] sm:max-w-[320px] sm:flex-none">
+            {meta.list.map((p) => <option key={p.id} value={p.id}>{p.title || '(제목 없음)'}</option>)}
+          </select>
+          <button type="button" className={small} onClick={() => setNewProj(true)}><Icon name="plus" size={16} />새 작품 추가</button>
+          <button type="button" className={small} onClick={() => setManage(true)}><Icon name="list" size={16} />작품 관리</button>
+        </div>
+        <div className="mt-4">
+          <div className="sub mb-1 text-xs font-semibold">현재 작품 제목</div>
+          {editTitle ? (
+            <input autoFocus className={inputCls + ' text-xl font-extrabold'} value={data.title}
+              onChange={(e) => setData({ ...data, title: e.target.value })}
+              onBlur={() => setEditTitle(false)} onKeyDown={(e) => { if (e.key === 'Enter') setEditTitle(false); }} />
+          ) : (
+            <button type="button" onClick={() => setEditTitle(true)} className="block max-w-full text-left text-2xl font-extrabold leading-tight sm:text-3xl" style={{ color: TXT }} title="눌러서 작품 제목 수정">
+              {data.title || '제목을 입력하세요'} <span className="ml-1 inline-block align-middle" style={{ color: GOLD }}><Icon name="edit" size={18} /></span>
+            </button>
+          )}
+          <div className="mt-4">
+            <div className="mb-1.5 flex items-center justify-between text-sm font-semibold" style={{ color: TXT }}>
+              <span>로드맵 진행률 · {done}/{total} 완료</span>
+              <span style={{ color: GOLD }}>{pct}%</span>
+            </div>
+            <div className="h-3.5 w-full overflow-hidden rounded-full border border-[#C4B8E5]/25 bg-[#130F21]/70">
+              <div className="h-full rounded-full transition-all duration-500" style={{ width: pct + '%', background: `linear-gradient(90deg, ${GOLD}, ${PERI})`, boxShadow: `0 0 12px ${GOLD}80` }} />
+            </div>
+          </div>
+          {bannerMsg && <div className="mt-2 text-sm font-semibold" style={{ color: PERI }}>{bannerMsg}</div>}
+          {!saved && <div className="mt-2 text-sm font-semibold text-rose-300">자동 저장이 막혀 있습니다. 백업(내보내기)으로 따로 보관하세요.</div>}
+        </div>
+      </section>
 
       <nav className="sticky top-0 z-20 flex gap-2 overflow-x-auto px-4 py-3 backdrop-blur-md" style={{ background: 'rgba(19,15,33,.82)' }}>
         {tabs.map(([k, n, ic]) => (
@@ -1331,7 +1525,7 @@ function App() {
         ))}
       </nav>
 
-      <main className="px-4 pt-4">
+      <main key={cur.id} className="px-4 pt-4">
         {tab === 'roadmap' && <RoadmapTab data={data} setData={setData} ai={ai} openSettings={() => setSettings(true)} />}
         {tab === 'scan' && <ScanTab data={data} setData={setData} onMakeLog={(draft) => { setLogEdit(draft); setTab('log'); }} ai={ai} openSettings={() => setSettings(true)} onGoTab={setTab} />}
         {tab === 'lore' && <LoreTab data={data} setData={setData} />}
@@ -1339,7 +1533,9 @@ function App() {
       </main>
 
       {settings && <AiSettingsModal ai={ai} onSave={saveAi} onClose={() => setSettings(false)} />}
-      {backup && <BackupModal data={data} initTab={backup} onClose={() => setBackup(null)} onImport={(d) => setData({ ...EMPTY, ...d })} />}
+      {newProj && <NewProjectModal onCreate={createProject} onClose={() => setNewProj(false)} />}
+      {manage && <ManageModal meta={meta} cur={cur} onSwitch={switchTo} onDelete={deleteProject} onClose={() => setManage(false)} />}
+      {backup && <BackupModal meta={meta} cur={cur} initTab={backup} onClose={() => setBackup(null)} onImport={importProjects} />}
     </div>
   );
 }
