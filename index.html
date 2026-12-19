@@ -201,7 +201,7 @@ function StatusBtn({ active, color, children, onClick, className = '' }) {
 /* ---------- 로드맵 ---------- */
 function RoadmapTab({ data, setData, ai, openSettings }) {
   const [edit, setEdit] = useState(null);
-  const [confirmDel, setConfirmDel] = useState(null);
+  const [openId, setOpenId] = useState(null);
   const list = data.roadmap;
   const [bulk, setBulk] = useState(false);
   const [notice, setNotice] = useState('');
@@ -231,65 +231,119 @@ function RoadmapTab({ data, setData, ai, openSettings }) {
         </div>
       )}
       <div className="mb-4 flex items-center justify-between gap-3">
-        <p className="sub text-sm">결말까지의 큰 줄기를 카드로 정리하세요.</p>
+        <p className="sub text-sm">길 위의 이정표를 누르면 자세한 내용이 열립니다.</p>
         <Btn kind="primary" onClick={() => setEdit({ id: uid(), title: '', range: '', status: '예정', summary: '', events: '' })}>
           <Icon name="plus" /> 아크 추가
         </Btn>
       </div>
       {list.length === 0 && <Empty text="아직 아크가 없어요. 결말까지의 큰 줄기를 '아크 추가'로 하나씩 적어 보세요." />}
-      <div className="space-y-5">
-        {list.map((r, i) => {
-          const now = r.status === '집필중';
-          return (
-            <div key={r.id} className="glass relative rounded-2xl p-5"
-              style={now ? { border: `2px solid ${GOLD}`, boxShadow: `0 0 0 4px ${PERI}33, 0 0 30px ${GOLD}40` } : undefined}>
-              {now && (
-                <span className="absolute -top-3.5 left-4 inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm font-extrabold shadow-lg" style={{ background: `linear-gradient(90deg, ${GOLD}, #F5DFA8)`, color: INK }}>
-                  <Icon name="pin" size={14} /> 현재 여기!
-                </span>
-              )}
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="sub text-sm font-bold opacity-70">#{i + 1}</span>
-                    <h3 className="text-lg font-bold leading-snug">{r.title || '(제목 없음)'}</h3>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {r.range && <Chip color={PERI}>{r.range}</Chip>}
-                    <Chip color={statusColor[r.status]}>{r.status}</Chip>
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <IconBtn icon="up" title="위로" disabled={i === 0} onClick={() => move(i, -1)} />
-                  <IconBtn icon="down" title="아래로" disabled={i === list.length - 1} onClick={() => move(i, 1)} />
-                  <IconBtn icon="edit" title="수정" onClick={() => setEdit(r)} />
-                  <IconBtn icon="trash" title="삭제" danger onClick={() => setConfirmDel(r.id)} />
-                </div>
-              </div>
-              {r.summary && <p className="sub mt-3 whitespace-pre-wrap text-base leading-relaxed" style={{ color: '#E4DDF6' }}>{r.summary}</p>}
-              {r.events && (
-                <div className="mt-3 rounded-xl border border-[#A5B4FC]/20 bg-[#A5B4FC]/10 p-3 text-base leading-relaxed" style={{ color: '#E4DDF6' }}>
-                  <div className="mb-1 text-sm font-bold" style={{ color: PERI }}>핵심 사건</div>
-                  <div className="whitespace-pre-wrap">{r.events}</div>
-                </div>
-              )}
-              <div className="mt-4 flex gap-2">
-                {STATUSES.map((s) => <StatusBtn key={s} active={r.status === s} color={statusColor[s]} onClick={() => setStatus(r.id, s)}>{s}</StatusBtn>)}
-              </div>
-              {confirmDel === r.id && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
-                  <span className="text-base font-semibold text-rose-200">이 카드를 삭제할까요?</span>
-                  <Btn kind="danger" onClick={() => { del(r.id); setConfirmDel(null); }}>삭제</Btn>
-                  <Btn onClick={() => setConfirmDel(null)}>취소</Btn>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {list.length > 0 && <RoadMap list={list} onOpen={setOpenId} />}
+      {openId && list.some((r) => r.id === openId) && (
+        <ArcDetail list={list} id={openId} move={move} del={del} setStatus={setStatus} onEdit={(r) => { setOpenId(null); setEdit(r); }} onClose={() => setOpenId(null)} />
+      )}
       {bulk && <BulkModal data={data} setData={setData} ai={ai} openSettings={openSettings} onClose={() => setBulk(false)} onDone={(n, mode) => setNotice('아크 카드 ' + n + '개를 ' + (mode === 'replace' ? '새로 만들어 교체했습니다.' : '뒤에 추가했습니다.'))} />}
       {edit && <RoadmapForm init={edit} onSave={save} onClose={() => setEdit(null)} />}
     </div>
+  );
+}
+/* ---------- 길 + 이정표 ---------- */
+const ROAD_ROW = 112;
+const NODE_LOOK = {
+  '예정': { bg: '#2C2548', ring: '#6F6694', fg: '#A79FC8', glow: 'none' },
+  '집필중': { bg: `linear-gradient(135deg, ${VIOLET}, ${MAGENTA})`, ring: GOLD, fg: '#FFFFFF', glow: `0 0 0 4px ${PERI}33, 0 0 26px ${VIOLET}cc` },
+  '완료': { bg: '#173B33', ring: '#7DD3A8', fg: '#7DD3A8', glow: '0 0 14px #7DD3A855' },
+};
+const NODE_ICON = { '예정': 'flag', '집필중': 'pin', '완료': 'check' };
+function RoadMap({ list, onOpen }) {
+  const n = list.length;
+  const H = n * ROAD_ROW + 12;
+  const pt = (i) => ({ x: i % 2 === 0 ? 24 : 76, y: 56 + i * ROAD_ROW });
+  const segs = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = pt(i), b = pt(i + 1), ym = (a.y + b.y) / 2;
+    segs.push({ d: `M ${a.x} ${a.y} C ${a.x} ${ym}, ${b.x} ${ym}, ${b.x} ${b.y}`, done: list[i].status === '완료' });
+  }
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold" style={{ color: SUB }}>
+        {['예정', '집필중', '완료'].map((st) => (
+          <span key={st} className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-3.5 w-3.5 rounded-full border-2" style={{ background: st === '집필중' ? VIOLET : NODE_LOOK[st].bg, borderColor: NODE_LOOK[st].ring }} />{st}
+          </span>
+        ))}
+      </div>
+      <div className="relative w-full overflow-hidden rounded-3xl border border-[#C4B8E5]/15 bg-white/[0.03]" style={{ height: H }}>
+        <svg className="absolute inset-0" width="100%" height={H} viewBox={`0 0 100 ${H}`} preserveAspectRatio="none" aria-hidden="true">
+          {segs.map((sg, i) => <path key={'b' + i} d={sg.d} fill="none" stroke="rgba(196,184,229,.14)" strokeWidth="22" strokeLinecap="round" vectorEffect="non-scaling-stroke" />)}
+          {segs.map((sg, i) => <path key={'c' + i} d={sg.d} fill="none" stroke={sg.done ? '#7DD3A8' : 'rgba(196,184,229,.5)'} strokeWidth="3" strokeLinecap="round" strokeDasharray={sg.done ? undefined : '3 9'} vectorEffect="non-scaling-stroke" />)}
+        </svg>
+        {list.map((r, i) => {
+          const { x, y } = pt(i);
+          const lk = NODE_LOOK[r.status] || NODE_LOOK['예정'];
+          const left = x < 50;
+          const labelStyle = left ? { left: `calc(${x}% + 38px)`, right: '3%' } : { right: `calc(${100 - x}% + 38px)`, left: '3%', textAlign: 'right' };
+          const title = r.title || '(제목 없음)';
+          return (
+            <React.Fragment key={r.id}>
+              <button type="button" onClick={() => onOpen(r.id)} aria-label={`아크 ${i + 1} ${title} ${r.status} - 자세히 보기`}
+                className="absolute flex h-14 w-14 items-center justify-center rounded-full transition active:scale-90"
+                style={{ left: x + '%', top: y, transform: 'translate(-50%,-50%)', background: lk.bg, border: `3px solid ${lk.ring}`, color: lk.fg, boxShadow: lk.glow }}>
+                <Icon name={NODE_ICON[r.status] || 'flag'} size={24} />
+                <span className="absolute -left-1.5 -top-1.5 flex h-6 min-w-[24px] items-center justify-center rounded-full px-1 text-xs font-extrabold" style={{ background: INK, color: TXT, border: `2px solid ${lk.ring}` }}>{i + 1}</span>
+                {r.status === '집필중' && <span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-extrabold" style={{ background: `linear-gradient(90deg, ${GOLD}, #F5DFA8)`, color: INK }}>현재 여기!</span>}
+              </button>
+              <button type="button" onClick={() => onOpen(r.id)} className="absolute block min-h-[44px] text-left" style={{ top: y, transform: 'translateY(-50%)', ...labelStyle }}>
+                <span className="block text-base font-bold leading-snug" style={{ color: r.status === '예정' ? '#CFC7EA' : TXT, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{title}</span>
+                <span className="block text-sm font-semibold" style={{ color: lk.ring }}>{r.range || '회차 미정'}</span>
+              </button>
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+function ArcDetail({ list, id, move, del, setStatus, onEdit, onClose }) {
+  const [confirm, setConfirm] = useState(false);
+  const i = list.findIndex((r) => r.id === id);
+  const r = list[i];
+  if (!r) return null;
+  return (
+    <Modal title={'아크 #' + (i + 1)} onClose={onClose}>
+      <div className="space-y-4">
+        <div>
+          <h3 className="text-xl font-bold leading-snug">{r.title || '(제목 없음)'}</h3>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {r.range && <Chip color={PERI}>{r.range}</Chip>}
+            <Chip color={statusColor[r.status]}>{r.status}</Chip>
+          </div>
+        </div>
+        {r.summary && <p className="sub whitespace-pre-wrap text-base leading-relaxed" style={{ color: '#E4DDF6' }}>{r.summary}</p>}
+        {r.events && (
+          <div className="rounded-xl border border-[#A5B4FC]/20 bg-[#A5B4FC]/10 p-3 text-base leading-relaxed" style={{ color: '#E4DDF6' }}>
+            <div className="mb-1 text-sm font-bold" style={{ color: PERI }}>핵심 사건</div>
+            <div className="whitespace-pre-wrap">{r.events}</div>
+          </div>
+        )}
+        {!r.summary && !r.events && <div className="sub text-base">아직 요약과 핵심 사건이 없어요. 연필 버튼으로 채워 보세요.</div>}
+        <div className="flex gap-2">
+          {STATUSES.map((st) => <StatusBtn key={st} active={r.status === st} color={statusColor[st]} onClick={() => setStatus(r.id, st)}>{st}</StatusBtn>)}
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#C4B8E5]/15 pt-4">
+          <IconBtn icon="up" title="위로" disabled={i === 0} onClick={() => move(i, -1)} />
+          <IconBtn icon="down" title="아래로" disabled={i === list.length - 1} onClick={() => move(i, 1)} />
+          <IconBtn icon="edit" title="수정" onClick={() => onEdit(r)} />
+          <IconBtn icon="trash" title="삭제" danger onClick={() => setConfirm(true)} />
+        </div>
+        {confirm && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
+            <span className="text-base font-semibold text-rose-200">이 아크를 삭제할까요?</span>
+            <Btn kind="danger" onClick={() => { del(r.id); onClose(); }}>삭제</Btn>
+            <Btn onClick={() => setConfirm(false)}>취소</Btn>
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 function RoadmapForm({ init, onSave, onClose }) {
