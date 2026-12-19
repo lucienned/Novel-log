@@ -477,13 +477,17 @@ function PersonStatus({ value, onSave }) {
 }
 
 /* ---------- 설정집 ---------- */
-function LoreTab({ data, setData }) {
+/* 회수가 끝난 떡밥·복선 (설정집에서는 숨기고 [회수완료] 탭에서 보여 준다) */
+const isDone = (l) => l.type === '떡밥·복선' && !!l.resolved;
+function LoreTab({ data, setData, mode = 'active' }) {
+  const done = mode === 'resolved';
+  const pool = data.lore.filter((l) => isDone(l) === done);
   const [cat, setCat] = useState('전체');
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
-  const filtered = data.lore.filter((l) => {
-    if (cat !== '전체' && l.type !== cat) return false;
+  const filtered = pool.filter((l) => {
+    if (!done && cat !== '전체' && l.type !== cat) return false;
     if (!q.trim()) return true;
     const hay = [l.name, l.aliases, l.affiliation, l.traits, l.status, l.desc, l.note].join(' ').toLowerCase();
     return hay.includes(q.trim().toLowerCase());
@@ -501,23 +505,24 @@ function LoreTab({ data, setData }) {
 
   return (
     <div>
-      <div className="-mx-1 mb-3 flex gap-2 overflow-x-auto px-1 pb-2">
+      {!done && <div className="-mx-1 mb-3 flex gap-2 overflow-x-auto px-1 pb-2">
         {['전체', ...TYPES].map((t) => (
           <button key={t} type="button" onClick={() => setCat(t)}
             className="min-h-[44px] shrink-0 rounded-full border px-4 text-base font-semibold transition active:scale-95"
             style={cat === t ? { background: GRAD, color: '#fff', borderColor: 'transparent' } : { background: 'rgba(255,255,255,.05)', color: SUB, borderColor: 'rgba(196,184,229,.3)' }}>
-            {t}{t !== '전체' && <span className="ml-1 opacity-70">{data.lore.filter((l) => l.type === t).length}</span>}
+            {t}{t !== '전체' && <span className="ml-1 opacity-70">{pool.filter((l) => l.type === t).length}</span>}
           </button>
         ))}
-      </div>
+      </div>}
+      {done && <p className="sub mb-3 text-sm leading-relaxed">회수가 끝난 떡밥·복선만 모아 둔 곳입니다. 카드의 버튼을 누르면 미회수로 돌아가 [설정집]으로 복구됩니다.</p>}
       <div className="mb-4 flex gap-3">
         <div className="relative flex-1">
           <span className="sub pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"><Icon name="search" /></span>
           <input className={inputCls + ' pl-11'} value={q} onChange={(e) => setQ(e.target.value)} placeholder="이름, 특징, 설명으로 검색" />
         </div>
-        <Btn kind="primary" onClick={() => setEdit(blank())}><Icon name="plus" /> 추가</Btn>
+        {!done && <Btn kind="primary" onClick={() => setEdit(blank())}><Icon name="plus" /> 추가</Btn>}
       </div>
-      {filtered.length === 0 && <Empty text={data.lore.length === 0 ? "아직 설정집이 비어 있어요. '추가'로 인물·세계관·떡밥을 등록하면 텍본 스캔에서 키워드로 쓰입니다." : '조건에 맞는 설정이 없습니다.'} />}
+      {filtered.length === 0 && <Empty text={done ? (pool.length === 0 ? "아직 회수 완료된 떡밥이 없어요. [설정집]에서 떡밥의 '회수완료' 버튼을 누르면 여기로 옮겨집니다." : '조건에 맞는 떡밥이 없습니다.') : pool.length === 0 && data.lore.length === 0 ? "아직 설정집이 비어 있어요. '추가'로 인물·세계관·떡밥을 등록하면 텍본 스캔에서 키워드로 쓰입니다." : '조건에 맞는 설정이 없습니다.'} />}
       <div className="grid gap-4 md:grid-cols-2">
         {filtered.map((l) => (
           <div key={l.id} className="glass rounded-2xl p-5">
@@ -552,7 +557,7 @@ function LoreTab({ data, setData }) {
                 <button type="button" onClick={() => toggle(l.id)}
                   className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border text-base font-bold transition active:scale-[0.98]"
                   style={l.resolved ? { background: 'rgba(125,211,168,.18)', color: '#7DD3A8', borderColor: 'rgba(125,211,168,.5)' } : { background: GOLD + '14', color: GOLD, borderColor: GOLD + '80' }}>
-                  {l.resolved ? <><Icon name="check" /> 회수완료</> : <>미회수 · 눌러서 회수완료로</>}
+                  {l.resolved ? <><Icon name="check" /> 회수완료 · 눌러서 미회수로 되돌리기</> : <>미회수 · 눌러서 회수완료로</>}
                 </button>
               </div>
             )}
@@ -1624,7 +1629,8 @@ function App() {
   const done = data.roadmap.filter((r) => r.status === '완료').length;
   const pct = total ? Math.round((done / total) * 100) : 0;
 
-  const tabs = [['roadmap', '로드맵', 'flag'], ['scan', '텍본 스캔', 'scan'], ['lore', '설정집', 'book'], ['log', '회차별 로그', 'list']];
+  const tabs = [['roadmap', '로드맵', 'flag'], ['scan', '텍본 스캔', 'scan'], ['lore', '설정집', 'book'], ['log', '회차별 로그', 'list'], ['resolved', '회수완료', 'check']];
+  const doneCount = data.lore.filter(isDone).length;
 
   /* 직접 올린 배너가 없으면 기본 일러스트를 쓴다 */
   const bannerBg = { backgroundColor: '#2B1B55', backgroundImage: `url(${banner || DEFAULT_BANNER})`, backgroundSize: 'cover', backgroundPosition: 'center 62%' };
@@ -1690,7 +1696,7 @@ function App() {
           <button key={k} type="button" onClick={() => setTab(k)}
             className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl border px-4 text-base font-bold transition active:scale-95"
             style={tab === k ? { background: GRAD, color: '#fff', borderColor: 'transparent', boxShadow: `0 4px 16px ${VIOLET}55` } : { background: 'rgba(255,255,255,.05)', color: SUB, borderColor: 'rgba(196,184,229,.3)' }}>
-            <Icon name={ic} size={18} />{n}
+            <Icon name={ic} size={18} />{n}{k === 'resolved' && doneCount > 0 && <span className="ml-0.5 rounded-full bg-white/20 px-2 text-sm">{doneCount}</span>}
           </button>
         ))}
       </nav>
@@ -1699,6 +1705,7 @@ function App() {
         {tab === 'roadmap' && <RoadmapTab data={data} setData={setData} ai={ai} openSettings={() => setSettings(true)} />}
         {tab === 'scan' && <ScanTab data={data} setData={setData} onMakeLog={(draft) => { setLogEdit(draft); setTab('log'); }} ai={ai} openSettings={() => setSettings(true)} onGoTab={setTab} />}
         {tab === 'lore' && <LoreTab data={data} setData={setData} />}
+        {tab === 'resolved' && <LoreTab mode="resolved" data={data} setData={setData} />}
         {tab === 'log' && <LogTab data={data} setData={setData} edit={logEdit} setEdit={setLogEdit} />}
       </main>
 
