@@ -817,10 +817,96 @@ function BackupModal({ meta, cur, onImport, onClose, initTab }) {
 }
 
 /* ---------- AI 분석 (Claude API 직접 호출) ---------- */
-const MAX_AI_CHARS = 60000;
 const NL = String.fromCharCode(10);
 const S = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const A = (v) => (Array.isArray(v) ? v : []);
+
+/* ---------- 긴 텍본 자동 분할 · JSON 안정화 ---------- */
+const CHUNK_SIZE = 18000;
+const JSON_SYSTEM = '당신은 JSON 데이터만 출력하는 분석 엔진입니다. 응답은 반드시 순수 JSON 객체 하나여야 합니다. 마크다운 코드블록(```json 등)을 절대 쓰지 말고, 앞뒤에 인사말이나 부연 설명도 쓰지 마세요. 응답의 첫 글자는 반드시 { 이고 마지막 글자는 반드시 } 입니다. 문자열 안의 큰따옴표는 \\" 로 이스케이프하고, 줄바꿈은 실제 줄바꿈 대신 \\n 으로 쓰세요.';
+const JSON_TAIL = '※ 마크다운 코드블록(```json)이나 부연 설명 없이, 순수 JSON 객체 하나만 출력하세요. 첫 글자는 { 로 시작하고 마지막 글자는 } 로 끝나야 합니다.';
+function splitText(text, size) {
+  size = size || CHUNK_SIZE;
+  const t = String(text || '').replace(/\r\n?/g, NL).trim();
+  if (!t) return [];
+  if (t.length <= size) return [t];
+  const n = Math.ceil(t.length / size);
+  const target = Math.min(size, Math.ceil(t.length / n) + 800);
+  const out = [];
+  let cur = '';
+  const push = () => { if (cur.trim()) out.push(cur.trim()); cur = ''; };
+  t.split(NL).forEach((line) => {
+    let l = line;
+    while (l.length > size) {
+      push();
+      const seg = l.slice(0, size);
+      let cut = -1, m;
+      const re = /[.!?。…]["”'’)]*\s/g;
+      while ((m = re.exec(seg))) cut = m.index + m[0].length;
+      if (cut < size * 0.5) cut = size;
+      out.push(l.slice(0, cut).trim());
+      l = l.slice(cut);
+    }
+    if (cur && cur.length + l.length + 1 > target) push();
+    cur += (cur ? NL : '') + l;
+  });
+  push();
+  return out.filter((x) => x);
+}
+/* 문자열 안의 실제 줄바꿈을 \n 으로 고치고, 닫는 괄호 앞의 쉼표를 지운다 */
+function sanitizeJson(s) {
+  let out = '', inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) { esc = false; out += ch; }
+      else if (ch === '\\') { esc = true; out += ch; }
+      else if (ch === '"') { inStr = false; out += ch; }
+      else if (ch === NL) out += '\\n';
+      else if (ch === '\r') out += '';
+      else if (ch === '\t') out += '\\t';
+      else out += ch;
+    } else {
+      if (ch === '"') { inStr = true; out += ch; }
+      else if ((ch === '}' || ch === ']')) { out = out.replace(/,\s*$/, '') + ch; }
+      else out += ch;
+    }
+  }
+  return out;
+}
+/* 응답에서 ```json 표시와 앞뒤 설명을 걷어내고 첫 { (또는 [) 부터 마지막 } (또는 ]) 까지만 파싱한다 */
+function extractJson(raw) {
+  let s = String(raw || '').replace(/^\uFEFF/, '').trim();
+  s = s.replace(/```[a-zA-Z]*\s*/g, '').replace(/```/g, '');
+  const ia = s.indexOf('{'), ib = s.indexOf('[');
+  let start = -1, closer = '}';
+  if (ia >= 0 && (ib < 0 || ia < ib)) { start = ia; closer = '}'; }
+  else if (ib >= 0) { start = ib; closer = ']'; }
+  const end = s.lastIndexOf(closer);
+  if (start < 0 || end <= start) throw new Error('json');
+  const body = s.slice(start, end + 1);
+  try { return JSON.parse(body); } catch (e) {}
+  try { return JSON.parse(sanitizeJson(body)); } catch (e) {}
+  throw new Error('json');
+}
+const sleepMs = (ms, signal) => new Promise((res, rej) => {
+  const t = setTimeout(res, ms);
+  if (signal) signal.addEventListener('abort', () => { clearTimeout(t); rej({ code: 'cancelled' }); }, { once: true });
+});
+function ProgressBar({ prog }) {
+  const pct = Math.min(100, Math.round(((prog.k - 0.5) / prog.n) * 100));
+  return (
+    <div className="mt-3 w-full" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-sm font-semibold" style={{ color: TXT }}>
+        <span>총 {prog.n}개 중 {prog.k}번째 분석 중…{prog.retry ? ' (답변을 읽지 못해 다시 시도하는 중)' : ''}</span>
+        <span style={{ color: GOLD }}>{pct}%</span>
+      </div>
+      <div className="h-3 w-full overflow-hidden rounded-full border border-[#C4B8E5]/25 bg-[#130F21]/70">
+        <div className="h-full rounded-full transition-all duration-500" style={{ width: pct + '%', background: `linear-gradient(90deg, ${GOLD}, ${PERI})` }} />
+      </div>
+    </div>
+  );
+}
 function loadAi() {
   try {
     const d = JSON.parse(localStorage.getItem(AI_KEY) || 'null');
@@ -842,7 +928,8 @@ const SCHEMA = {
   },
   roadmap: { current_arc: '해당하는 아크 제목 (로드맵 표기 그대로, 없으면 빈 문자열)', progress: '로드맵 기준 진행 상황 점검', next: ['다음 전개 제안 1', '제안 2', '제안 3'] },
 };
-function buildPrompt(text, data) {
+function buildPrompt(text, data, info) {
+  info = info || { k: 1, n: 1, prev: '' };
   const lore = data.lore.map((l) => ({
     분류: l.type, 이름: l.name, 별칭: l.aliases || undefined, 소속: l.affiliation || undefined, 특징: l.traits || undefined,
     현재상태: l.status || undefined, 설명: l.desc || undefined, 회수메모: l.note || undefined,
@@ -853,7 +940,8 @@ function buildPrompt(text, data) {
     '당신은 한국 웹소설 작가를 돕는 꼼꼼한 편집 보조자입니다. 아래 [텍본]은 작가가 올린 이번 화 원고이고, [설정집]과 [로드맵]은 작가가 정리해 둔 데이터입니다.',
     '텍본에 실제로 나온 내용만 근거로 분석하세요. 근거가 없으면 추측하지 말고 비워 두세요. 모든 값은 한국어로 쓰세요.',
     '인물 이름은 설정집에 있으면 설정집 표기 그대로 쓰고, 회수된 떡밥의 name은 설정집에 있는 미회수 떡밥 이름과 정확히 같게 쓰세요.',
-    '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 설명 문장이나 코드 블록 표시는 붙이지 마세요. 아래는 형식 예시이며 값은 실제 분석으로 채웁니다.',
+    info.n > 1 ? '이 텍본은 긴 원고를 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에 나온 내용만 분석하세요.' + (info.prev ? ' 바로 앞 조각의 요약: ' + info.prev : '') : '',
+    '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시이며 값은 실제 분석으로 채웁니다.',
     JSON.stringify(SCHEMA, null, 2),
     '',
     '[설정집]',
@@ -862,11 +950,13 @@ function buildPrompt(text, data) {
     '[로드맵]',
     JSON.stringify(roadmap),
     '',
-    '[텍본]',
+    info.n > 1 ? '[텍본 - 전체 ' + info.n + '조각 중 ' + info.k + '번째]' : '[텍본]',
     text,
+    '',
+    JSON_TAIL,
   ].join(NL);
 }
-async function callDirect(ai, prompt, signal, maxTokens) {
+async function callRaw(ai, prompt, signal, maxTokens) {
   let res;
   try {
     res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -877,7 +967,7 @@ async function callDirect(ai, prompt, signal, maxTokens) {
         'anthropic-version': '2023-06-01',
         'anthropic-dangerous-direct-browser-access': 'true',
       },
-      body: JSON.stringify({ model: (ai.model || '').trim() || DEFAULT_MODEL, max_tokens: maxTokens || 6000, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model: (ai.model || '').trim() || DEFAULT_MODEL, max_tokens: maxTokens || 8192, system: JSON_SYSTEM, messages: [{ role: 'user', content: prompt }] }),
     });
   } catch (e) {
     if (e && e.name === 'AbortError') throw { code: 'cancelled' };
@@ -886,13 +976,53 @@ async function callDirect(ai, prompt, signal, maxTokens) {
   let body = null;
   try { body = await res.json(); } catch (e) {}
   if (!res.ok) throw { kind: 'http', status: res.status, msg: (body && body.error && body.error.message) || '' };
-  return A(body && body.content).filter((c) => c.type === 'text').map((c) => c.text).join('');
+  return { text: A(body && body.content).filter((c) => c.type === 'text').map((c) => c.text).join(''), stop: (body && body.stop_reason) || '' };
 }
-function parseJsonLoose(s) {
-  try { return JSON.parse(s); } catch (e) {}
-  const a = s.indexOf('{'), b = s.lastIndexOf('}');
-  if (a >= 0 && b > a) return JSON.parse(s.slice(a, b + 1));
-  throw new Error('json');
+/* 호출 + JSON 파싱. 읽지 못하면 1회 자동 재시도하고, 일시적인 서버 오류(429·5xx)도 1회 다시 시도한다 */
+async function callJson(ai, prompt, signal, maxTokens, onRetry) {
+  let lastTrunc = false;
+  for (let t = 0; t < 2; t++) {
+    let p = prompt;
+    if (t > 0) {
+      if (onRetry) onRetry();
+      p = prompt + NL + NL + '[재요청] 직전 답변은 JSON으로 읽을 수 없었습니다. 코드블록 표시와 설명 없이 순수 JSON 객체 하나만, 빠짐없이 끝까지 닫아서 출력하세요.' + (lastTrunc ? ' 이번에는 각 값을 더 짧게 줄여서 쓰세요.' : '');
+    }
+    let r;
+    try {
+      try { r = await callRaw(ai, p, signal, maxTokens); }
+      catch (e) {
+        if (e && e.kind === 'http' && (e.status === 429 || e.status >= 500)) { await sleepMs(4000, signal); r = await callRaw(ai, p, signal, maxTokens); }
+        else throw e;
+      }
+    } catch (e) { throw e; }
+    lastTrunc = r.stop === 'max_tokens';
+    if (!lastTrunc) { try { return extractJson(r.text); } catch (e) {} }
+  }
+  const err = new Error('json'); err.truncated = lastTrunc; throw err;
+}
+function mergeResults(list) {
+  if (list.length === 1) return list[0];
+  const n = list.length;
+  const summary = [];
+  list.forEach((r, i) => r.summary.forEach((x) => summary.push('(' + (i + 1) + '/' + n + ') ' + x)));
+  const chars = new Map();
+  list.forEach((r) => r.characters.forEach((c) => {
+    const key = c.name.trim(), o = chars.get(key);
+    if (!o) chars.set(key, { ...c });
+    else chars.set(key, { name: o.name, status: c.status || o.status, change: [o.change, c.change].filter(Boolean).join(' → ') });
+  }));
+  const resolved = new Map(), fresh = new Map();
+  list.forEach((r) => {
+    r.foreshadowing.resolved.forEach((x) => { const k = x.name.trim(); if (!resolved.has(k)) resolved.set(k, x); });
+    r.foreshadowing.new.forEach((x) => { const k = x.name.trim(); if (!fresh.has(k)) fresh.set(k, x); });
+  });
+  const lastOf = (f) => { for (let i = list.length - 1; i >= 0; i--) { const v = f(list[i]); if (v && (!Array.isArray(v) || v.length)) return v; } return f(list[list.length - 1]); };
+  return {
+    summary,
+    characters: [...chars.values()],
+    foreshadowing: { resolved: [...resolved.values()], new: [...fresh.values()].filter((x) => !resolved.has(x.name.trim())) },
+    roadmap: { current_arc: lastOf((r) => r.roadmap.current_arc), progress: lastOf((r) => r.roadmap.progress), next: lastOf((r) => r.roadmap.next) },
+  };
 }
 function normalizeResult(o) {
   o = o && typeof o === 'object' ? o : {};
@@ -909,7 +1039,7 @@ function normalizeResult(o) {
   };
 }
 function explainError(e) {
-  if (e instanceof Error) return { title: '답변을 읽지 못했습니다', why: 'AI의 답변이 정해진 JSON 형식이 아니었습니다.', fix: '버튼을 한 번 더 눌러 보세요. 텍본이 아주 길면 한 화씩 나누어 올리면 더 안정적입니다.' };
+  if (e instanceof Error) return { title: '답변을 읽지 못했습니다', why: (e.truncated ? 'AI의 답변이 길이 제한에 걸려 중간에 끊겼습니다.' : 'AI의 답변이 정해진 JSON 형식이 아니었습니다.') + ' 자동으로 한 번 더 시도했지만 같은 결과였습니다.', fix: '버튼을 한 번 더 눌러 보세요. 계속 안 되면 텍본을 조금 줄이거나 나누어 올려 보세요.' };
   const k = e && e.kind;
   if (k === 'nokey') return { title: 'API 키가 없습니다', why: '저장된 Anthropic API 키가 없습니다.', fix: '[API 설정]에서 sk-ant- 로 시작하는 키를 입력해 저장하세요. 키는 console.anthropic.com 의 API Keys 메뉴에서 만들 수 있습니다.' };
   if (k === 'badkey') return { title: 'API 키 형식이 이상합니다', why: '키에 한글이나 공백 같은 문자가 섞여 있습니다. 붙여넣을 때 앞뒤에 다른 글자가 딸려 온 경우가 많습니다.', fix: '[API 설정]에서 키를 지우고 sk-ant- 로 시작하는 키만 다시 붙여넣으세요.' };
@@ -952,24 +1082,38 @@ function AiPanel({ text, data, setData, nextNo, ai, openSettings, goLog }) {
   const [aiNo, setAiNo] = useState('');
   const ctl = useRef(null);
   const mark = (k) => setApplied((a) => ({ ...a, [k]: true }));
-  const tooLong = text.length > MAX_AI_CHARS;
+  const [prog, setProg] = useState(null);
+  const chunks = useMemo(() => splitText(text), [text]);
 
   const run = async () => {
     setErr(null); setResult(null); setApplied({});
-    const prompt = buildPrompt(tooLong ? text.slice(0, MAX_AI_CHARS) : text, data);
+    const key = ai.apiKey.trim();
+    if (!key) { setErr(explainError({ kind: 'nokey' })); return; }
+    if (key.split('').some((ch) => ch.charCodeAt(0) < 33 || ch.charCodeAt(0) > 126)) { setErr(explainError({ kind: 'badkey' })); return; }
+    const pieces = chunks;
     const c = new AbortController();
     ctl.current = c;
     setBusy(true);
+    const parts = [];
+    let k = 0, prev = '';
     try {
-      const key = ai.apiKey.trim();
-      if (!key) throw { kind: 'nokey' };
-      if (key.split('').some((ch) => ch.charCodeAt(0) < 33 || ch.charCodeAt(0) > 126)) throw { kind: 'badkey' };
-      const obj = parseJsonLoose(await callDirect(ai, prompt, c.signal));
-      setResult(normalizeResult(obj));
+      for (k = 0; k < pieces.length; k++) {
+        setProg({ k: k + 1, n: pieces.length, retry: false });
+        const obj = await callJson(ai, buildPrompt(pieces[k], data, { k: k + 1, n: pieces.length, prev }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)));
+        const r = normalizeResult(obj);
+        parts.push(r);
+        prev = r.summary.join(' ');
+      }
+      setResult(mergeResults(parts));
     } catch (e) {
-      if (!(e && e.code === 'cancelled')) setErr(explainError(e));
+      if (parts.length) setResult(mergeResults(parts));
+      if (!(e && e.code === 'cancelled')) {
+        const x = explainError(e);
+        if (pieces.length > 1) x.why = '총 ' + pieces.length + '개 중 ' + (k + 1) + '번째 조각에서 멈췄습니다. ' + x.why + (parts.length ? ' 앞의 ' + parts.length + '개 조각 결과는 아래에 표시됩니다.' : '');
+        setErr(x);
+      }
     } finally {
-      setBusy(false);
+      setBusy(false); setProg(null);
     }
   };
   const stop = () => { if (ctl.current) ctl.current.abort(); };
@@ -1025,13 +1169,13 @@ function AiPanel({ text, data, setData, nextNo, ai, openSettings, goLog }) {
           <Btn onClick={openSettings} className="!min-h-[44px] text-sm"><Icon name="key" size={16} /> API 설정</Btn>
         </div>
         <p className="sub mt-2 text-sm leading-relaxed">텍본과 설정집·떡밥·로드맵을 함께 Claude에게 보내 요약, 인물 상태 변화, 복선, 진행 상황을 분석합니다. 사용 모델: {ai.model || DEFAULT_MODEL}{ai.apiKey ? '' : ' (API 키가 아직 없습니다)'}</p>
-        {tooLong && <p className="mt-1 text-sm font-semibold" style={{ color: GOLD }}>텍본이 길어서 앞쪽 {MAX_AI_CHARS.toLocaleString('ko-KR')}자만 분석합니다. 한 화씩 올리면 가장 정확해요.</p>}
+        {chunks.length > 1 && <p className="mt-1 text-sm font-semibold" style={{ color: GOLD }}>텍본이 길어서 {chunks.length}개 조각(약 {CHUNK_SIZE.toLocaleString('ko-KR')}자씩)으로 나누어 순서대로 분석하고, 결과를 합쳐서 보여 드립니다.</p>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Btn kind="primary" disabled={busy || !text.trim()} onClick={run}><Icon name="sparkles" /> {busy ? '분석 중…' : 'AI로 복선·상황 정밀 분석하기'}</Btn>
           {busy && <Btn onClick={stop}>중지</Btn>}
-          {busy && <span className="sub text-sm">보통 30초에서 2분쯤 걸립니다.</span>}
           {!busy && !text.trim() && <span className="sub text-sm">먼저 텍본을 올리거나 붙여넣어 주세요.</span>}
         </div>
+        {busy && prog && <ProgressBar prog={prog} />}
       </div>
 
       {err && (
@@ -1162,26 +1306,29 @@ function AiSettingsModal({ ai, onSave, onClose }) {
 }
 
 /* ---------- 전체 아크 텍본 일괄 등록 ---------- */
-const MAX_PLOT_CHARS = 80000;
 const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
 const BULK_SCHEMA = {
   arcs: [{ title: '1부 · 아크 제목', range: '1~15화', summary: '아크 요약 2~3문장', events: ['핵심 사건 1', '핵심 사건 2', '핵심 사건 3'] }],
 };
-function buildBulkPrompt(text) {
+function buildBulkPrompt(text, info) {
+  info = info || { k: 1, n: 1, last: null };
   return [
     '당신은 한국 웹소설 작가를 돕는 꼼꼼한 편집 보조자입니다. 아래 [전체 플롯]은 작가가 결말까지 적어 둔 줄거리 또는 아크 구상입니다.',
     '이 글을 읽고 이야기의 큰 흐름을 아크(에피소드) 단위로 순서대로 나누어 로드맵을 만드세요.',
     '규칙:',
-    '- 텍본에 부, 장, 막 같은 구분이 있으면 그 구조를 따르고, 없으면 사건의 흐름이 바뀌는 지점에서 나누세요. 보통 5개에서 30개 안팎이 적당하며 지나치게 잘게 쪼개지 마세요.',
+    '- 텍본에 부, 장, 막 같은 구분이 있으면 그 구조를 따르고, 없으면 사건의 흐름이 바뀌는 지점에서 나누세요. ' + (info.n > 1 ? '이 조각에서는 보통 3개에서 10개 안팎이 적당하며' : '보통 5개에서 30개 안팎이 적당하며') + ' 지나치게 잘게 쪼개지 마세요.',
     '- 텍본에 있는 내용만 쓰고 없는 사건을 지어내지 마세요. 인물과 지명은 텍본의 표기 그대로 쓰세요.',
     '- title은 짧게, summary는 2~3문장, events는 핵심 사건 3~5개를 짧은 문장의 배열로 쓰세요.',
     '- range(예상 회차)는 텍본에 회차 정보가 있으면 그대로 쓰고, 없으면 분량을 헤아려 1화부터 이어지는 예상 범위를 1~15화 같은 형식으로 쓰세요. 짐작하기 어려우면 빈 문자열로 두세요.',
     '- 모든 값은 한국어로 쓰세요.',
-    '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 설명 문장이나 코드 블록 표시는 붙이지 마세요. 아래는 형식 예시입니다.',
+    info.n > 1 ? '이 글은 긴 플롯을 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에 있는 내용만 아크로 나누세요.' + (info.last ? ' 앞 조각에서 마지막으로 만든 아크는 「' + info.last.title + '」' + (info.last.range ? '(' + info.last.range + ')' : '') + ' 입니다. 이 아크를 다시 만들지 말고, 예상 회차 범위는 앞 조각에 이어지는 번호로 쓰세요.' : '') : '',
+    '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시입니다.',
     JSON.stringify(BULK_SCHEMA, null, 2),
     '',
-    '[전체 플롯]',
+    info.n > 1 ? '[전체 플롯 - ' + info.n + '조각 중 ' + info.k + '번째]' : '[전체 플롯]',
     text,
+    '',
+    JSON_TAIL,
   ].join(NL);
 }
 function normalizeArcs(o) {
@@ -1199,7 +1346,9 @@ function BulkModal({ data, setData, ai, openSettings, onClose, onDone }) {
   const [err, setErr] = useState(null);
   const ctl = useRef(null);
   const fileRef = useRef(null);
-  const tooLong = text.length > MAX_PLOT_CHARS;
+  const [prog, setProg] = useState(null);
+  const [partial, setPartial] = useState(null);
+  const chunks = useMemo(() => splitText(text), [text]);
   const hasKey = !!ai.apiKey.trim();
   const existing = data.roadmap.length;
 
@@ -1211,28 +1360,43 @@ function BulkModal({ data, setData, ai, openSettings, onClose, onDone }) {
     r.onload = () => { setText(String(r.result || '').replace(/^\uFEFF/, '')); setFname(file.name); setErr(null); };
     r.readAsText(file, 'utf-8');
   };
+  const finish = (arcs) => {
+    setData((d) => ({ ...d, roadmap: mode === 'replace' ? arcs : [...d.roadmap, ...arcs] }));
+    onDone(arcs.length, mode);
+    onClose();
+  };
   const run = async () => {
-    setErr(null);
+    setErr(null); setPartial(null);
     const key = ai.apiKey.trim();
     if (!key) { setErr(explainError({ kind: 'nokey' })); return; }
     if (key.split('').some((ch) => ch.charCodeAt(0) < 33 || ch.charCodeAt(0) > 126)) { setErr(explainError({ kind: 'badkey' })); return; }
+    const pieces = chunks;
     const c = new AbortController();
     ctl.current = c;
     setBusy(true);
+    const all = [];
+    let k = 0;
     try {
-      const raw = await callDirect(ai, buildBulkPrompt(tooLong ? text.slice(0, MAX_PLOT_CHARS) : text), c.signal, 8000);
-      const arcs = normalizeArcs(parseJsonLoose(raw));
-      if (!arcs.length) throw { kind: 'noarcs' };
-      setData((d) => ({ ...d, roadmap: mode === 'replace' ? arcs : [...d.roadmap, ...arcs] }));
-      onDone(arcs.length, mode);
-      onClose();
+      for (k = 0; k < pieces.length; k++) {
+        setProg({ k: k + 1, n: pieces.length, retry: false });
+        const last = all.length ? all[all.length - 1] : null;
+        const obj = await callJson(ai, buildBulkPrompt(pieces[k], { k: k + 1, n: pieces.length, last }), c.signal, 12000, () => setProg((p) => (p ? { ...p, retry: true } : p)));
+        normalizeArcs(obj).forEach((a) => all.push(a));
+      }
+      if (!all.length) throw { kind: 'noarcs' };
+      finish(all);
     } catch (e) {
-      if (e && e.code === 'cancelled') { /* 사용자가 중지함 */ }
-      else if (e instanceof Error) setErr({ title: '답변을 읽지 못했습니다', why: '아크가 너무 많아 답변이 중간에 끊겼거나, 답변이 정해진 JSON 형식이 아니었습니다.', fix: '버튼을 한 번 더 눌러 보세요. 계속 안 되면 텍본을 부(部) 단위로 나누어 여러 번 등록하세요. 「기존 카드 뒤에 추가」 방식이라 이어서 등록할 수 있습니다.' });
-      else if (e && e.kind === 'noarcs') setErr({ title: '아크를 찾지 못했습니다', why: 'AI가 텍본에서 아크로 나눌 내용을 찾지 못했습니다.', fix: '줄거리나 사건 흐름이 담긴 글인지 확인하고, 너무 짧다면 내용을 조금 더 적어서 다시 시도하세요.' });
-      else setErr(explainError(e));
+      if (e && e.code === 'cancelled') { if (all.length) setPartial(all); }
+      else {
+        let x;
+        if (e && e.kind === 'noarcs') x = { title: '아크를 찾지 못했습니다', why: 'AI가 텍본에서 아크로 나눌 내용을 찾지 못했습니다.', fix: '줄거리나 사건 흐름이 담긴 글인지 확인하고, 너무 짧다면 내용을 조금 더 적어서 다시 시도하세요.' };
+        else x = explainError(e);
+        if (pieces.length > 1 && !(e && e.kind === 'noarcs')) x.why = '총 ' + pieces.length + '개 중 ' + (k + 1) + '번째 조각에서 멈췄습니다. ' + x.why;
+        setErr(x);
+        if (all.length) setPartial(all);
+      }
     } finally {
-      setBusy(false);
+      setBusy(false); setProg(null);
     }
   };
   const close = () => { if (ctl.current && busy) ctl.current.abort(); onClose(); };
@@ -1249,7 +1413,7 @@ function BulkModal({ data, setData, ai, openSettings, onClose, onDone }) {
           <Btn onClick={() => { setText(''); setFname(''); }} className="ml-auto">비우기</Btn>
         </div>
         <textarea className={inputCls + ' leading-relaxed'} rows={10} value={text} onChange={(e) => setText(e.target.value)} placeholder="전체 아크·플롯 텍본을 여기에 붙여넣거나, 위 버튼으로 .txt 파일을 올리세요." />
-        <div className="sub text-sm">현재 {text.length.toLocaleString('ko-KR')}자{tooLong && <span className="font-semibold" style={{ color: GOLD }}> · 앞쪽 {MAX_PLOT_CHARS.toLocaleString('ko-KR')}자만 분석합니다. 나머지는 나누어 등록하세요.</span>}</div>
+        <div className="sub text-sm">현재 {text.length.toLocaleString('ko-KR')}자{chunks.length > 1 && <span className="font-semibold" style={{ color: GOLD }}> · {chunks.length}개 조각(약 {CHUNK_SIZE.toLocaleString('ko-KR')}자씩)으로 나누어 순서대로 분석하고 합칩니다.</span>}</div>
 
         <Field label="등록 방식">
           <div className="flex gap-2">
@@ -1273,8 +1437,14 @@ function BulkModal({ data, setData, ai, openSettings, onClose, onDone }) {
           </div>
         )}
 
+        {busy && prog && <ProgressBar prog={prog} />}
+        {partial && !busy && (
+          <div className="rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-3 text-sm leading-relaxed" style={{ color: GOLD }}>
+            여기까지 만들어진 아크 {partial.length}개가 있습니다.
+            <div className="mt-2"><Btn kind="soft" onClick={() => finish(partial)} className="!min-h-[44px] text-sm">이 {partial.length}개만 등록하기</Btn></div>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-          {busy && <span className="sub mr-auto text-sm">AI가 읽는 중… 보통 30초에서 2분쯤 걸립니다.</span>}
           <Btn onClick={close}>{busy ? '중지하고 닫기' : '닫기'}</Btn>
           <Btn kind="primary" disabled={busy || !text.trim()} onClick={run}><Icon name="sparkles" /> {busy ? '만드는 중…' : 'AI로 로드맵 만들기'}</Btn>
         </div>
