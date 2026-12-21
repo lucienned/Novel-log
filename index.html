@@ -107,6 +107,8 @@ const P = {
   trash: ['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'],
   edit: ['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z'],
   up: ['m18 15-6-6-6 6'],
+  left: ['m15 18-6-6 6-6'],
+  right: ['m9 18 6-6-6-6'],
   down: ['m6 9 6 6 6-6'],
   check: ['M20 6 9 17l-5-5'],
   search: ['M21 21l-4.3-4.3', 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z'],
@@ -673,7 +675,7 @@ function LoreForm({ init, onSave, onClose }) {
 
 /* ---------- 회차별 로그 ---------- */
 function LogTab({ data, setData, edit, setEdit }) {
-  const [confirmDel, setConfirmDel] = useState(null);
+  const [openId, setOpenId] = useState(null);
   const sorted = [...data.logs].sort((a, b) => (Number(a.no) || 0) - (Number(b.no) || 0));
   const save = (item) => {
     setData((d) => {
@@ -687,55 +689,128 @@ function LogTab({ data, setData, edit, setEdit }) {
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <p className="sub text-sm">회차마다 3줄 요약과 바뀐 설정을 남겨 두세요.</p>
+        <p className="sub text-sm">길 위의 회차를 누르면 요약과 바뀐 설정이 열립니다.</p>
         <Btn kind="primary" onClick={() => setEdit({ id: uid(), no: nextNo, sub: '', summary: '', cast: '', memo: '' })}><Icon name="plus" /> 회차 추가</Btn>
       </div>
       {sorted.length === 0 && <Empty text="아직 기록된 회차가 없어요. '회차 추가'로 남기거나, 텍본 스캔에서 바로 보낼 수 있어요." />}
-      <ol className="relative ml-4 border-l-2 pl-6" style={{ borderColor: PERI + '66' }}>
-        {sorted.map((l) => (
-          <li key={l.id} className="relative mb-6">
-            <span className="absolute -left-[46px] flex h-10 min-w-[40px] items-center justify-center rounded-full px-2 text-sm font-extrabold ring-4 ring-[#1A1330]" style={{ background: `linear-gradient(135deg, ${GOLD}, #F5DFA8)`, color: INK }}>{l.no}</span>
-            <div className="glass rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="text-lg font-bold">{l.no}화{l.sub ? ` · ${l.sub}` : ''}</h3>
-                <div className="flex gap-2">
-                  <IconBtn icon="edit" title="수정" onClick={() => setEdit(l)} />
-                  <IconBtn icon="trash" title="삭제" danger onClick={() => setConfirmDel(l.id)} />
-                </div>
-              </div>
-              {l.summary && (
-                <ol className="mt-3 space-y-1.5">
-                  {l.summary.split('\n').filter(Boolean).map((s, i) => (
-                    <li key={i} className="flex gap-2 text-base leading-relaxed" style={{ color: '#E4DDF6' }}>
-                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm font-bold" style={{ background: PERI, color: INK }}>{i + 1}</span>{s}
-                    </li>
-                  ))}
-                </ol>
-              )}
-              {l.cast && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {l.cast.split(',').map((c) => c.trim()).filter(Boolean).map((c, i) => <Chip key={i} color="#E58BDD">{c}</Chip>)}
-                </div>
-              )}
-              {l.memo && (
-                <div className="mt-3 rounded-xl border border-[#E8C882]/30 bg-[#E8C882]/10 p-3 text-base" style={{ color: '#E4DDF6' }}>
-                  <div className="text-sm font-bold" style={{ color: GOLD }}>변동된 설정 메모</div>
-                  <div className="whitespace-pre-wrap">{l.memo}</div>
-                </div>
-              )}
-              {confirmDel === l.id && (
-                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
-                  <span className="font-semibold text-rose-200">이 회차 기록을 삭제할까요?</span>
-                  <Btn kind="danger" onClick={() => { del(l.id); setConfirmDel(null); }}>삭제</Btn>
-                  <Btn onClick={() => setConfirmDel(null)}>취소</Btn>
-                </div>
-              )}
-            </div>
-          </li>
-        ))}
-      </ol>
+      {sorted.length > 0 && <LogRoad list={sorted} onOpen={setOpenId} />}
+      {openId && sorted.some((l) => l.id === openId) && (
+        <LogDetail list={sorted} id={openId} setId={setOpenId} del={del} onEdit={(l) => { setOpenId(null); setEdit(l); }} onClose={() => setOpenId(null)} />
+      )}
       {edit && <LogForm init={edit} onSave={save} onClose={() => setEdit(null)} />}
     </div>
+  );
+}
+/* ---------- 회차별 로그: 가로 지그재그 길 ---------- */
+const LOG_ROW = 156;
+function useLogCols() {
+  const get = () => (typeof window === 'undefined' ? 4 : window.innerWidth < 480 ? 3 : window.innerWidth < 768 ? 4 : 5);
+  const [c, setC] = useState(get);
+  useEffect(() => {
+    const f = () => setC(get());
+    window.addEventListener('resize', f);
+    return () => window.removeEventListener('resize', f);
+  }, []);
+  return c;
+}
+function LogRoad({ list, onOpen }) {
+  const cols = useLogCols();
+  const n = list.length;
+  const rows = Math.ceil(n / cols);
+  const H = rows * LOG_ROW + 8;
+  const pt = (i) => {
+    const r = Math.floor(i / cols), pos = i % cols;
+    const col = r % 2 === 0 ? pos : cols - 1 - pos;
+    return { r, x: ((col + 0.5) / cols) * 100, y: 52 + r * LOG_ROW + (pos % 2 === 0 ? -12 : 12) };
+  };
+  const bulge = (50 / cols) * 0.8;
+  const segs = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = pt(i), b = pt(i + 1);
+    if (a.r === b.r) {
+      const xm = (a.x + b.x) / 2;
+      segs.push(`M ${a.x} ${a.y} C ${xm} ${a.y}, ${xm} ${b.y}, ${b.x} ${b.y}`);
+    } else {
+      const dir = a.x > 50 ? 1 : -1;
+      segs.push(`M ${a.x} ${a.y} C ${a.x + dir * bulge} ${a.y}, ${a.x + dir * bulge} ${b.y}, ${b.x} ${b.y}`);
+    }
+  }
+  return (
+    <div className="relative w-full overflow-hidden rounded-3xl border border-[#C4B8E5]/15 bg-white/[0.03]" style={{ height: H }}>
+      <svg className="absolute inset-0" width="100%" height={H} viewBox={`0 0 100 ${H}`} preserveAspectRatio="none" aria-hidden="true">
+        {segs.map((d, i) => <path key={'b' + i} d={d} fill="none" stroke="rgba(196,184,229,.14)" strokeWidth="20" strokeLinecap="round" vectorEffect="non-scaling-stroke" />)}
+        {segs.map((d, i) => <path key={'c' + i} d={d} fill="none" stroke="rgba(232,200,130,.55)" strokeWidth="3" strokeLinecap="round" strokeDasharray="3 9" vectorEffect="non-scaling-stroke" />)}
+      </svg>
+      {list.map((l, i) => {
+        const { x, y } = pt(i);
+        const cast = (l.cast || '').split(',').map((c) => c.trim()).filter(Boolean);
+        return (
+          <button key={l.id} type="button" onClick={() => onOpen(l.id)} aria-label={`${l.no}화 자세히 보기`}
+            className="absolute flex flex-col items-center text-center transition active:scale-95"
+            style={{ left: x + '%', top: y, transform: 'translate(-50%,-28px)', width: `${88 / cols}%` }}>
+            <span className="relative flex h-14 w-14 items-center justify-center rounded-full text-lg font-extrabold" style={{ background: `linear-gradient(135deg, ${GOLD}, #F5DFA8)`, color: INK, border: '3px solid #FFF3D1', boxShadow: `0 0 14px ${GOLD}55` }}>
+              {l.no}
+              {l.memo && <span className="absolute -right-1 -top-1 h-4 w-4 rounded-full border-2" style={{ background: MAGENTA, borderColor: INK }} title="변동 메모 있음" />}
+            </span>
+            <span className="mt-1.5 block text-base font-bold leading-tight" style={{ color: TXT }}>{l.no}화</span>
+            {cast.slice(0, 2).map((c, k) => (
+              <span key={k} className="mt-1 block max-w-full truncate rounded-full px-2 text-xs font-semibold" style={{ background: '#E58BDD26', color: '#E58BDD', border: '1px solid #E58BDD40' }}>{c}</span>
+            ))}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+function LogDetail({ list, id, setId, del, onEdit, onClose }) {
+  const [confirm, setConfirm] = useState(false);
+  const i = list.findIndex((l) => l.id === id);
+  const l = list[i];
+  useEffect(() => { setConfirm(false); }, [id]);
+  if (!l) return null;
+  return (
+    <Modal title={l.no + '화' + (l.sub ? ' · ' + l.sub : '')} onClose={onClose}>
+      <div className="space-y-4">
+        {l.summary ? (
+          <ol className="space-y-1.5">
+            {l.summary.split('\n').filter(Boolean).map((t, k) => (
+              <li key={k} className="flex gap-2 text-base leading-relaxed" style={{ color: '#E4DDF6' }}>
+                <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm font-bold" style={{ background: PERI, color: INK }}>{k + 1}</span>{t}
+              </li>
+            ))}
+          </ol>
+        ) : <div className="sub text-base">아직 요약이 없어요. 연필 버튼으로 적어 보세요.</div>}
+        {l.cast && (
+          <div className="flex flex-wrap gap-2">
+            {l.cast.split(',').map((c) => c.trim()).filter(Boolean).map((c, k) => <Chip key={k} color="#E58BDD">{c}</Chip>)}
+          </div>
+        )}
+        {l.memo && (
+          <div className="rounded-xl border border-[#E8C882]/30 bg-[#E8C882]/10 p-3 text-base" style={{ color: '#E4DDF6' }}>
+            <div className="text-sm font-bold" style={{ color: GOLD }}>변동된 설정 메모</div>
+            <div className="whitespace-pre-wrap">{l.memo}</div>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#C4B8E5]/15 pt-4">
+          <div className="flex items-center gap-2">
+            <IconBtn icon="left" title="이전 화" disabled={i === 0} onClick={() => setId(list[i - 1].id)} />
+            <span className="sub text-sm font-semibold">{i + 1} / {list.length}</span>
+            <IconBtn icon="right" title="다음 화" disabled={i === list.length - 1} onClick={() => setId(list[i + 1].id)} />
+          </div>
+          <div className="flex gap-2">
+            <IconBtn icon="edit" title="수정" onClick={() => onEdit(l)} />
+            <IconBtn icon="trash" title="삭제" danger onClick={() => setConfirm(true)} />
+          </div>
+        </div>
+        {confirm && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
+            <span className="font-semibold text-rose-200">이 회차 기록을 삭제할까요?</span>
+            <Btn kind="danger" onClick={() => { del(l.id); onClose(); }}>삭제</Btn>
+            <Btn onClick={() => setConfirm(false)}>취소</Btn>
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 function LogForm({ init, onSave, onClose }) {
