@@ -49,7 +49,7 @@ const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(3
 const GRAD = `linear-gradient(135deg, ${VIOLET}, ${MAGENTA})`;
 
 const SITE_TITLE = '화란세월의 세월들';
-const EMPTY = { title: '새 작품', roadmap: [], lore: [], logs: [], scanText: '' };
+const EMPTY = { title: '새 작품', roadmap: [], lore: [], logs: [], scanText: '', graph: { pos: {}, rels: [] } };
 /* 이전 버전에서 자동 저장된 예시 데이터를 걸러 내기 위한 값 */
 const OLD_TITLE = '하늘을 나는 법을 잊은 당신에게';
 const EXAMPLE_IDS = ['r1', 'r2', 'r3', 'l1', 'l2', 'l3', 'l4', 'g1'];
@@ -63,7 +63,7 @@ function readJson(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'
 function readBanner(id) { try { return localStorage.getItem(projBannerKey(id)) || ''; } catch (e) { return ''; } }
 function normData(d, fallbackTitle) {
   d = d && typeof d === 'object' ? d : {};
-  return { ...EMPTY, ...d, title: S(d.title).trim() || fallbackTitle || EMPTY.title, roadmap: A(d.roadmap), lore: A(d.lore), logs: A(d.logs), scanText: S(d.scanText) };
+  return { ...EMPTY, ...d, title: S(d.title).trim() || fallbackTitle || EMPTY.title, roadmap: A(d.roadmap), lore: A(d.lore), logs: A(d.logs), scanText: S(d.scanText), graph: normGraph(d.graph) };
 }
 const isProjectData = (o) => !!o && Array.isArray(o.roadmap) && Array.isArray(o.lore) && Array.isArray(o.logs);
 /* 단일 작품 시절(v1)에 저장된 데이터 */
@@ -104,6 +104,8 @@ const P = {
   key: ['m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4'],
   sparkles: ['m12 3-1.9 5.8a2 2 0 0 1-1.287 1.288L3 12l5.8 1.9a2 2 0 0 1 1.288 1.287L12 21l1.9-5.8a2 2 0 0 1 1.287-1.288L21 12l-5.8-1.9a2 2 0 0 1-1.288-1.287Z'],
   plus: ['M5 12h14', 'M12 5v14'],
+  minus: ['M5 12h14'],
+  users: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   trash: ['M3 6h18', 'M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'],
   edit: ['M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z'],
   up: ['m18 15-6-6-6 6'],
@@ -896,6 +898,503 @@ function LoreForm({ init, onSave, onClose }) {
   );
 }
 
+/* ---------- 인물 관계도 ---------- */
+const REL_KINDS = { '우호': '#7DD3A8', '연애': '#F28BB5', '가족': '#F5C26B', '적대': '#F27575', '중립': '#A5B4FC' };
+const REL_KEYS = Object.keys(REL_KINDS);
+const NODE_R = 30;
+function normKind(k) {
+  const x = S(k).trim();
+  if (REL_KINDS[x]) return x;
+  if (/연애|연인|사랑|약혼|결혼|로맨/.test(x)) return '연애';
+  if (/가족|혈연|형제|자매|부모|친족/.test(x)) return '가족';
+  if (/적|대립|갈등|원수|경쟁/.test(x)) return '적대';
+  if (/우호|친구|동료|협력|동맹|스승|제자/.test(x)) return '우호';
+  return '중립';
+}
+function normGraph(g) {
+  g = g && typeof g === 'object' ? g : {};
+  const pos = {};
+  if (g.pos && typeof g.pos === 'object') Object.keys(g.pos).forEach((k) => { const v = g.pos[k]; if (v && isFinite(v.x) && isFinite(v.y)) pos[k] = { x: Number(v.x), y: Number(v.y) }; });
+  const rels = A(g.rels).filter((r) => r && r.a && r.b && r.a !== r.b).map((r) => ({
+    id: S(r.id) || uid(), a: S(r.a), b: S(r.b), label: S(r.label), dir: r.dir === 'ab' ? 'ab' : 'both', kind: REL_KINDS[r.kind] ? r.kind : '중립',
+  }));
+  return { pos, rels };
+}
+function layoutCircle(ids) {
+  const pos = {}, n = ids.length;
+  if (n === 1) { pos[ids[0]] = { x: 0, y: 0 }; return pos; }
+  let i = 0, ring = 0;
+  while (i < n) {
+    const R = n <= 14 ? Math.max(150, n * 26) : 170 + ring * 130;
+    const cap = n <= 14 ? n : Math.max(6, Math.floor((2 * Math.PI * R) / 96));
+    const cnt = Math.min(cap, n - i);
+    for (let j = 0; j < cnt; j++) {
+      const ang = -Math.PI / 2 + (2 * Math.PI * j) / cnt + (ring % 2 ? Math.PI / cnt : 0);
+      pos[ids[i + j]] = { x: Math.round(R * Math.cos(ang)), y: Math.round(R * Math.sin(ang)) };
+    }
+    i += cnt; ring++;
+  }
+  return pos;
+}
+function layoutGrid(ids) {
+  const cols = Math.max(1, Math.ceil(Math.sqrt(ids.length * 1.3))), rows = Math.ceil(ids.length / cols), sp = 120, pos = {};
+  ids.forEach((id, i) => { pos[id] = { x: Math.round(((i % cols) - (cols - 1) / 2) * sp), y: Math.round((Math.floor(i / cols) - (rows - 1) / 2) * sp) }; });
+  return pos;
+}
+function edgeGeom(pa, pb, off) {
+  const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2, dx = pb.x - pa.x, dy = pb.y - pa.y, len = Math.hypot(dx, dy) || 1;
+  const c = { x: mx + (-dy / len) * off * 2, y: my + (dx / len) * off * 2 };
+  const u = (f, t) => { const vx = t.x - f.x, vy = t.y - f.y, l = Math.hypot(vx, vy) || 1; return { x: vx / l, y: vy / l }; };
+  const ua = u(pa, c), ub = u(pb, c);
+  const st = { x: pa.x + ua.x * NODE_R, y: pa.y + ua.y * NODE_R }, en = { x: pb.x + ub.x * (NODE_R + 4), y: pb.y + ub.y * (NODE_R + 4) };
+  return { d: `M ${st.x} ${st.y} Q ${c.x} ${c.y} ${en.x} ${en.y}`, lx: 0.25 * st.x + 0.5 * c.x + 0.25 * en.x, ly: 0.25 * st.y + 0.5 * c.y + 0.25 * en.y };
+}
+function RelModal({ persons, init, isNew, onSave, onDelete, onClose }) {
+  const [f, setF] = useState(init);
+  const [confirm, setConfirm] = useState(false);
+  const bad = !f.a || !f.b || f.a === f.b;
+  const nm = (id) => (persons.find((x) => x.id === id) || {}).name || '?';
+  return (
+    <Modal title={isNew ? '관계 추가' : '관계 수정'} onClose={onClose}>
+      <div className="space-y-4">
+        <div className="flex items-end gap-2">
+          <div className="flex-1"><Field label="인물 A">
+            <select className={inputCls} value={f.a} onChange={(e) => setF({ ...f, a: e.target.value })}><option value="">선택</option>{persons.map((p) => <option key={p.id} value={p.id}>{p.name || '(이름 없음)'}</option>)}</select>
+          </Field></div>
+          <button type="button" aria-label="A와 B 바꾸기" title="A와 B 바꾸기" onClick={() => setF({ ...f, a: f.b, b: f.a })} className="mb-0.5 inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#C4B8E5]/30 bg-white/5 text-lg font-bold" style={{ color: SUB }}>⇄</button>
+          <div className="flex-1"><Field label="인물 B">
+            <select className={inputCls} value={f.b} onChange={(e) => setF({ ...f, b: e.target.value })}><option value="">선택</option>{persons.map((p) => <option key={p.id} value={p.id}>{p.name || '(이름 없음)'}</option>)}</select>
+          </Field></div>
+        </div>
+        <Field label="관계 라벨"><input className={inputCls} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} placeholder="예: 약혼, 스승-제자, 비밀 협력" /></Field>
+        <Field label="방향">
+          <div className="flex gap-2">
+            <StatusBtn active={f.dir === 'both'} color={PERI} className="!min-h-[48px]" onClick={() => setF({ ...f, dir: 'both' })}>양방향 (A — B)</StatusBtn>
+            <StatusBtn active={f.dir === 'ab'} color={PERI} className="!min-h-[48px]" onClick={() => setF({ ...f, dir: 'ab' })}>{nm(f.a)} → {nm(f.b)}</StatusBtn>
+          </div>
+        </Field>
+        <Field label="성격 (선 색상)">
+          <div className="flex flex-wrap gap-2">
+            {REL_KEYS.map((k) => <StatusBtn key={k} active={f.kind === k} color={REL_KINDS[k]} className="!min-h-[48px] min-w-[64px]" onClick={() => setF({ ...f, kind: k })}>{k}</StatusBtn>)}
+          </div>
+        </Field>
+        {bad && <div className="text-sm font-semibold text-rose-300">서로 다른 두 인물을 골라 주세요.</div>}
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {!isNew && <Btn kind="danger" className="mr-auto" onClick={() => setConfirm(true)}><Icon name="trash" size={16} /> 삭제</Btn>}
+          <Btn onClick={onClose}>취소</Btn>
+          <Btn kind="primary" disabled={bad} onClick={() => onSave({ ...f, label: f.label.trim() })}><Icon name="check" /> 저장</Btn>
+        </div>
+        {confirm && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-300/30 bg-rose-400/10 p-3">
+            <span className="font-semibold text-rose-200">이 관계선을 삭제할까요?</span>
+            <Btn kind="danger" onClick={() => onDelete(f.id)}>삭제</Btn>
+            <Btn onClick={() => setConfirm(false)}>취소</Btn>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+function GraphTab({ data, setData, ai, openSettings }) {
+  const g = useMemo(() => normGraph(data.graph), [data.graph]);
+  const persons = useMemo(() => data.lore.filter((l) => l.type === '인물'), [data.lore]);
+  const ids = persons.map((p) => p.id);
+  const base = useMemo(() => layoutCircle(ids), [ids.join('|')]);
+  const [view, setView] = useState({ x: 400, y: 260, k: 0.8 });
+  const [drag, setDrag] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [connect, setConnect] = useState(null);
+  const [relEdit, setRelEdit] = useState(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [prevPos, setPrevPos] = useState(null);
+  const svgRef = useRef(null);
+  const ptrs = useRef(new Map());
+  const gest = useRef(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const posOf = (id) => (drag && drag.id === id ? drag : g.pos[id] || base[id] || { x: 0, y: 0 });
+  const posRef = useRef(null);
+  posRef.current = posOf;
+  const personIds = new Set(ids);
+  const rels = g.rels.filter((r) => personIds.has(r.a) && personIds.has(r.b));
+  const upd = (fn) => setData((d) => ({ ...d, graph: fn(normGraph(d.graph)) }));
+
+  const size = () => { const r = svgRef.current ? svgRef.current.getBoundingClientRect() : null; return { w: (r && r.width) || 800, h: (r && r.height) || 500 }; };
+  const fit = () => {
+    if (!ids.length) return;
+    const pts = ids.map((id) => posRef.current(id));
+    const minx = Math.min(...pts.map((q) => q.x)), maxx = Math.max(...pts.map((q) => q.x));
+    const miny = Math.min(...pts.map((q) => q.y)), maxy = Math.max(...pts.map((q) => q.y));
+    const { w, h } = size();
+    const bw = maxx - minx + 160, bh = maxy - miny + 160;
+    const k = Math.max(0.25, Math.min(w / bw, h / bh, 1.3));
+    setView({ k, x: w / 2 - ((minx + maxx) / 2) * k, y: h / 2 - ((miny + maxy) / 2) * k });
+  };
+  useEffect(() => { fit(); }, []);
+  const zoomAt = (cx, cy, f) => setView((v) => {
+    const k = Math.max(0.2, Math.min(3, v.k * f));
+    const wx = (cx - v.x) / v.k, wy = (cy - v.y) / v.k;
+    return { k, x: cx - wx * k, y: cy - wy * k };
+  });
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+  const zoomBtn = (f) => { const { w, h } = size(); zoomAt(w / 2, h / 2, f); };
+
+  const arrange = (kind) => {
+    if (!ids.length) return;
+    setPrevPos(g.pos);
+    const np = kind === 'grid' ? layoutGrid(ids) : layoutCircle(ids);
+    upd((gg) => ({ ...gg, pos: { ...gg.pos, ...np } }));
+    setTimeout(fit, 30);
+  };
+  const undoArrange = () => { if (prevPos) { const pp = prevPos; upd((gg) => ({ ...gg, pos: pp })); setPrevPos(null); setTimeout(fit, 30); } };
+
+  const tapNode = (id) => {
+    if (connect) {
+      if (!connect.a) { setConnect({ a: id }); return; }
+      if (connect.a !== id) { setRelEdit({ isNew: true, init: { id: uid(), a: connect.a, b: id, label: '', dir: 'both', kind: '중립' } }); setConnect(null); return; }
+      return;
+    }
+    setSel((s) => (s === id ? null : id));
+  };
+  const local = (e) => { const r = svgRef.current.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const onDown = (e) => {
+    const el = svgRef.current;
+    try { el.setPointerCapture(e.pointerId); } catch (err) {}
+    const pt = local(e);
+    ptrs.current.set(e.pointerId, pt);
+    if (ptrs.current.size === 2) {
+      const [a, b] = [...ptrs.current.values()];
+      gest.current = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, v0: viewRef.current, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      setDrag(null);
+      return;
+    }
+    const nodeEl = e.target.closest ? e.target.closest('[data-node]') : null;
+    const edgeEl = e.target.closest ? e.target.closest('[data-edge]') : null;
+    const v = viewRef.current;
+    if (nodeEl) {
+      const id = nodeEl.getAttribute('data-node'), q = posRef.current(id);
+      gest.current = { type: 'node', id, sx: pt.x, sy: pt.y, ox: q.x, oy: q.y, moved: false };
+    } else if (edgeEl) gest.current = { type: 'edge', id: edgeEl.getAttribute('data-edge'), sx: pt.x, sy: pt.y, vx: v.x, vy: v.y, moved: false };
+    else gest.current = { type: 'pan', sx: pt.x, sy: pt.y, vx: v.x, vy: v.y, moved: false };
+  };
+  const onMove = (e) => {
+    if (!ptrs.current.has(e.pointerId)) return;
+    const pt = local(e);
+    ptrs.current.set(e.pointerId, pt);
+    const ge = gest.current;
+    if (!ge) return;
+    if (ge.type === 'pinch' && ptrs.current.size >= 2) {
+      const [a, b] = [...ptrs.current.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1, m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const k = Math.max(0.2, Math.min(3, ge.v0.k * (d / ge.d0)));
+      const wx = (ge.mid.x - ge.v0.x) / ge.v0.k, wy = (ge.mid.y - ge.v0.y) / ge.v0.k;
+      setView({ k, x: m.x - wx * k, y: m.y - wy * k });
+      return;
+    }
+    const dx = pt.x - ge.sx, dy = pt.y - ge.sy;
+    if (!ge.moved && Math.hypot(dx, dy) > 5) ge.moved = true;
+    if (!ge.moved) return;
+    if (ge.type === 'node') { const k = viewRef.current.k; ge.cur = { x: ge.ox + dx / k, y: ge.oy + dy / k }; setDrag({ id: ge.id, x: ge.cur.x, y: ge.cur.y }); }
+    else if (ge.type === 'pan' || ge.type === 'edge') setView((v) => ({ ...v, x: ge.vx + dx, y: ge.vy + dy }));
+  };
+  const onUp = (e) => {
+    ptrs.current.delete(e.pointerId);
+    const ge = gest.current;
+    if (ge && ge.type === 'pinch') { if (ptrs.current.size === 0) gest.current = null; return; }
+    gest.current = null;
+    if (!ge) return;
+    if (ge.type === 'node') {
+      if (ge.moved) { const dd = ge.cur; if (dd) { upd((gg) => ({ ...gg, pos: { ...gg.pos, [ge.id]: { x: Math.round(dd.x), y: Math.round(dd.y) } } })); } setDrag(null); }
+      else tapNode(ge.id);
+    } else if (ge.type === 'edge') {
+      if (!ge.moved) { const r = g.rels.find((x) => x.id === ge.id); if (r) setRelEdit({ isNew: false, init: r }); }
+    } else if (ge.type === 'pan' && !ge.moved) setSel(null);
+  };
+  const onCancel = (e) => { ptrs.current.delete(e.pointerId); gest.current = null; setDrag(null); };
+
+  const saveRel = (r) => {
+    upd((gg) => ({ ...gg, rels: gg.rels.some((x) => x.id === r.id) ? gg.rels.map((x) => (x.id === r.id ? r : x)) : [...gg.rels, r] }));
+    setRelEdit(null);
+  };
+  const delRel = (id) => { upd((gg) => ({ ...gg, rels: gg.rels.filter((x) => x.id !== id) })); setRelEdit(null); };
+
+  const pairKey = (r) => [r.a, r.b].sort().join('|');
+  const groups = {};
+  rels.forEach((r) => { (groups[pairKey(r)] = groups[pairKey(r)] || []).push(r); });
+  const nameOf = (id) => (persons.find((x) => x.id === id) || {}).name || '?';
+  const selRels = sel ? rels.filter((r) => r.a === sel || r.b === sel) : [];
+  const neighbor = new Set(sel ? [sel, ...selRels.map((r) => (r.a === sel ? r.b : r.a))] : []);
+
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Btn kind={connect ? 'primary' : 'soft'} className="!min-h-[44px] text-sm" onClick={() => { setConnect(connect ? null : { a: null }); setSel(null); }}><Icon name={connect ? 'x' : 'plus'} size={16} /> {connect ? '연결 취소' : '관계 추가'}</Btn>
+        <Btn kind="lav" className="!min-h-[44px] text-sm" onClick={() => { setNotice(''); setAiOpen(true); }}><Icon name="sparkles" size={16} /> 텍본/설정집으로 관계 자동 생성</Btn>
+        <span className="mx-1 hidden h-6 w-px bg-[#C4B8E5]/25 sm:inline-block" />
+        <Btn className="!min-h-[44px] text-sm" onClick={() => arrange('circle')}>원형 정렬</Btn>
+        <Btn className="!min-h-[44px] text-sm" onClick={() => arrange('grid')}>격자 정렬</Btn>
+        {prevPos && <Btn className="!min-h-[44px] text-sm" onClick={undoArrange}>정렬 되돌리기</Btn>}
+        <div className="ml-auto flex items-center gap-2">
+          <IconBtn icon="minus" title="축소" onClick={() => zoomBtn(1 / 1.25)} />
+          <IconBtn icon="plus" title="확대" onClick={() => zoomBtn(1.25)} />
+          <Btn className="!min-h-[44px] text-sm" onClick={fit}>화면에 맞춤</Btn>
+        </div>
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold" style={{ color: SUB }}>
+        {REL_KEYS.map((k) => <span key={k} className="inline-flex items-center gap-1.5"><span className="inline-block h-1.5 w-5 rounded-full" style={{ background: REL_KINDS[k] }} />{k}</span>)}
+        <span className="opacity-80">· 화살표는 A→B 방향</span>
+      </div>
+      {notice && (
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-emerald-300/40 bg-emerald-400/10 p-3 text-base font-semibold text-emerald-300">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} className="shrink-0 text-sm underline">닫기</button>
+        </div>
+      )}
+      {connect && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-3 text-base font-semibold" style={{ color: GOLD }}>
+          <span>{connect.a ? `「${nameOf(connect.a)}」와 이을 두 번째 인물을 누르세요.` : '이을 첫 번째 인물을 누르세요.'}</span>
+          <Btn kind="soft" className="!min-h-[44px] text-sm" onClick={() => { setRelEdit({ isNew: true, init: { id: uid(), a: connect.a || '', b: '', label: '', dir: 'both', kind: '중립' } }); setConnect(null); }}>목록에서 고르기</Btn>
+        </div>
+      )}
+      {persons.length === 0 ? (
+        <Empty text="아직 인물이 없어요. [설정집]에서 분류가 '인물'인 항목을 등록하면 관계도에 자동으로 나타납니다." />
+      ) : (
+        <div className="relative overflow-hidden rounded-3xl border border-[#C4B8E5]/20 bg-[#130F21]/60" style={{ height: '66vh', minHeight: 420 }}>
+          <svg ref={svgRef} width="100%" height="100%" style={{ touchAction: 'none', cursor: drag ? 'grabbing' : 'grab', display: 'block' }}
+            onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onCancel}>
+            <defs>
+              {REL_KEYS.map((k, i) => (
+                <marker key={k} id={'arr-' + i} viewBox="0 0 14 14" refX="12" refY="7" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse">
+                  <path d="M2 2 L12 7 L2 12 z" fill={REL_KINDS[k]} />
+                </marker>
+              ))}
+              <radialGradient id="nodeGrad" cx="35%" cy="30%" r="80%"><stop offset="0%" stopColor="#B38CF2" /><stop offset="100%" stopColor="#5B34A8" /></radialGradient>
+            </defs>
+            <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+              {rels.map((r) => {
+                const grp = groups[pairKey(r)], idx = grp.indexOf(r);
+                const off = (idx - (grp.length - 1) / 2) * 44 * (r.a < r.b ? 1 : -1);
+                const geo = edgeGeom(posOf(r.a), posOf(r.b), off);
+                const col = REL_KINDS[r.kind];
+                const dim = sel && r.a !== sel && r.b !== sel;
+                const w = Math.max(28, r.label.length * 12 + 14);
+                return (
+                  <g key={r.id} data-edge={r.id} opacity={dim ? 0.15 : 1} style={{ cursor: 'pointer' }}>
+                    <path d={geo.d} fill="none" stroke="transparent" strokeWidth="22" />
+                    <path d={geo.d} fill="none" stroke={col} strokeWidth="3" strokeLinecap="round" markerEnd={r.dir === 'ab' ? `url(#arr-${REL_KEYS.indexOf(r.kind)})` : undefined} />
+                    {r.label && (
+                      <g>
+                        <rect x={geo.lx - w / 2} y={geo.ly - 11} width={w} height="22" rx="11" fill="#1C1533" fillOpacity="0.92" stroke={col} strokeWidth="1.5" />
+                        <text x={geo.lx} y={geo.ly + 4.5} textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#F2EFFB">{r.label}</text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+              {persons.map((pe) => {
+                const q = posOf(pe.id);
+                const dim = sel && !neighbor.has(pe.id);
+                const isSel = sel === pe.id || (connect && connect.a === pe.id);
+                return (
+                  <g key={pe.id} data-node={pe.id} transform={`translate(${q.x} ${q.y})`} opacity={dim ? 0.35 : 1} style={{ cursor: drag && drag.id === pe.id ? 'grabbing' : 'pointer' }}>
+                    <circle r={NODE_R + (isSel ? 5 : 0)} fill="none" stroke={isSel ? '#F2EFFB' : 'transparent'} strokeWidth="3" />
+                    <circle r={NODE_R} fill="url(#nodeGrad)" stroke="#A5B4FC" strokeWidth="2.5" />
+                    <text y="7" textAnchor="middle" fontSize="20" fontWeight="800" fill="#fff" style={{ pointerEvents: 'none' }}>{Array.from(pe.name || '?')[0]}</text>
+                    <text y={NODE_R + 17} textAnchor="middle" fontSize="13.5" fontWeight="700" fill="#F2EFFB" stroke="#130F21" strokeWidth="4" paintOrder="stroke" style={{ pointerEvents: 'none' }}>{pe.name || '(이름 없음)'}</text>
+                  </g>
+                );
+              })}
+            </g>
+          </svg>
+          <div className="pointer-events-none absolute bottom-2 left-3 text-xs font-semibold opacity-70" style={{ color: SUB }}>인물을 끌어 옮기고, 빈 곳을 끌어 이동 · 두 손가락이나 휠로 확대/축소</div>
+        </div>
+      )}
+      {sel && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#C4B8E5]/25 bg-white/5 p-3">
+          <span className="text-base font-bold">{nameOf(sel)} <span className="sub text-sm font-normal">· 관계 {selRels.length}개</span></span>
+          <div className="flex gap-2">
+            <Btn kind="soft" className="!min-h-[44px] text-sm" onClick={() => { setRelEdit({ isNew: true, init: { id: uid(), a: sel, b: '', label: '', dir: 'both', kind: '중립' } }); }}><Icon name="plus" size={16} /> 여기서 관계 추가</Btn>
+            <Btn className="!min-h-[44px] text-sm" onClick={() => setSel(null)}>선택 해제</Btn>
+          </div>
+        </div>
+      )}
+      <div className="mt-5">
+        <h3 className="mb-2 text-base font-bold" style={{ color: GOLD }}>관계 목록 ({rels.length})</h3>
+        {rels.length === 0 && <div className="sub text-sm">아직 관계가 없어요. [관계 추가]로 두 인물을 이어 보세요.</div>}
+        <div className="grid gap-2 md:grid-cols-2">
+          {rels.map((r) => (
+            <button key={r.id} type="button" onClick={() => setRelEdit({ isNew: false, init: r })} className="glass flex min-h-[48px] items-center gap-2 rounded-xl px-3 py-2 text-left text-base">
+              <span className="inline-block h-3 w-3 shrink-0 rounded-full" style={{ background: REL_KINDS[r.kind] }} />
+              <span className="font-semibold">{nameOf(r.a)}</span>
+              <span style={{ color: REL_KINDS[r.kind] }}>{r.dir === 'ab' ? '→' : '↔'}</span>
+              <span className="font-semibold">{nameOf(r.b)}</span>
+              {r.label && <span className="sub ml-auto truncate text-sm">{r.label}</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      {relEdit && <RelModal persons={persons} init={relEdit.init} isNew={relEdit.isNew} onSave={saveRel} onDelete={delRel} onClose={() => setRelEdit(null)} />}
+      {aiOpen && <RelAiModal data={data} persons={persons} setData={setData} ai={ai} openSettings={openSettings} onClose={() => setAiOpen(false)} onDone={setNotice} />}
+    </div>
+  );
+}
+const REL_SCHEMA = { relations: [{ a: '인물 이름', b: '다른 인물 이름', label: '약혼', direction: 'both', kind: '연애', evidence: '텍본 속 근거 한 줄' }, { a: '스승 이름', b: '제자 이름', label: '스승', direction: 'a_to_b', kind: '우호', evidence: '' }] };
+function buildRelPrompt(text, persons, info) {
+  const names = persons.slice(0, 200).map((p) => p.name + (p.aliases ? ' (별칭: ' + p.aliases + ')' : '')).join(NL);
+  return [
+    '당신은 한국 웹소설 작가를 돕는 꼼꼼한 편집 보조자입니다. 아래 [자료]를 읽고 [인물 목록]에 있는 인물들 사이의 주요 관계를 뽑아 주세요.',
+    '규칙:',
+    '- a와 b는 반드시 [인물 목록]에 있는 이름(본이름)을 그대로 쓰세요. 목록에 없는 인물과의 관계는 만들지 마세요.',
+    '- 자료에 근거가 있는 관계만 쓰고 지어내지 마세요. 사소하거나 불확실한 관계는 빼세요. 같은 두 사람의 같은 관계는 한 번만 쓰세요.',
+    '- label은 2~8자 안팎의 짧은 말(예: 약혼, 스승-제자, 비밀 협력, 숙적)로 쓰세요.',
+    '- direction은 서로 대등한 관계면 both, 한쪽에서 다른 쪽으로 향하는 관계(스승→제자, 짝사랑 등)면 a_to_b (이때 a가 출발점)로 쓰세요.',
+    '- kind는 우호 / 연애 / 가족 / 적대 / 중립 중 하나입니다.',
+    '- evidence에는 근거를 30자 안팎으로 쓰세요. 모든 값은 한국어입니다.',
+    '[인물 목록]', names, '',
+    info.n > 1 ? '이 자료는 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에서 확인되는 관계만 쓰세요.' : '',
+    '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시입니다.',
+    JSON.stringify(REL_SCHEMA, null, 2), '',
+    info.n > 1 ? '[자료 - ' + info.n + '조각 중 ' + info.k + '번째]' : '[자료]',
+    text, '', JSON_TAIL,
+  ].filter((x) => x !== '').join(NL);
+}
+function RelAiModal({ data, persons, setData, ai, openSettings, onClose, onDone }) {
+  const [text, setText] = useState('');
+  const [useLore, setUseLore] = useState(true);
+  const [useLogs, setUseLogs] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const [prog, setProg] = useState(null);
+  const [partial, setPartial] = useState(null);
+  const ctl = useRef(null);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const source = useMemo(() => {
+    const parts = [];
+    if (useLore) {
+      const blocks = persons.map((p) => [p.name, p.aliases && '별칭 ' + p.aliases, p.affiliation && '소속 ' + p.affiliation, p.traits && '특징 ' + p.traits, p.status && '현재 상태 ' + p.status, p.desc && p.desc].filter(Boolean).join(' / ')).filter((b) => b.includes('/'));
+      if (blocks.length) parts.push('[설정집 인물 정보]' + NL + blocks.join(NL));
+    }
+    if (useLogs && data.logs.length) {
+      const logs = [...data.logs].sort((a, b) => (Number(a.no) || 0) - (Number(b.no) || 0)).map((l) => l.no + '화: ' + [l.summary && l.summary.replace(/\n/g, ' '), l.cast && '등장 ' + l.cast, l.memo && '메모 ' + l.memo].filter(Boolean).join(' / '));
+      parts.push('[회차별 로그]' + NL + logs.join(NL));
+    }
+    if (text.trim()) parts.push('[붙여넣은 텍본]' + NL + text.trim());
+    return parts.join(NL + NL);
+  }, [useLore, useLogs, text, persons, data.logs]);
+  const chunks = useMemo(() => splitText(source, LORE_CHUNK), [source]);
+  const hasKey = !!(ai && ai.apiKey && ai.apiKey.trim());
+  const txt = { color: '#E4DDF6' };
+
+  const toRels = (items) => {
+    const idx = new Map();
+    persons.forEach((p) => [p.name, ...S(p.aliases).split(',')].forEach((n) => { const k = normName(n); if (k && !idx.has(k)) idx.set(k, p.id); }));
+    const out = []; let skipped = 0;
+    items.forEach((it) => {
+      const a = idx.get(normName(it && it.a)), b = idx.get(normName(it && it.b));
+      if (!a || !b || a === b) { skipped++; return; }
+      const d = S(it.direction).toLowerCase();
+      out.push({ id: uid(), a, b, label: S(it.label).trim(), dir: /a_to_b|ab|->|→|one/.test(d) ? 'ab' : 'both', kind: normKind(it.kind || it.label) });
+    });
+    return { out, skipped };
+  };
+  const finish = (items) => {
+    const { out, skipped } = toRels(items);
+    const seen = new Set(), key = (r) => [r.a, r.b].sort().join('|') + '|' + normName(r.label);
+    normGraph(dataRef.current.graph).rels.forEach((r) => seen.add(key(r)));
+    const fresh = out.filter((r) => { const k = key(r); if (seen.has(k)) return false; seen.add(k); return true; });
+    setData((d) => { const gg = normGraph(d.graph); return { ...d, graph: { ...gg, rels: [...gg.rels, ...fresh] } }; });
+    onDone('관계 ' + fresh.length + '개를 추가했습니다.' + (out.length - fresh.length ? ' 이미 있는 관계 ' + (out.length - fresh.length) + '개는 건너뛰었습니다.' : '') + (skipped ? ' 설정집에 없는 인물이 섞인 ' + skipped + '개는 제외했습니다.' : '') + ' 기존 관계선은 그대로입니다.');
+    onClose();
+  };
+  const run = async () => {
+    setErr(null); setPartial(null);
+    const key = (ai.apiKey || '').trim();
+    if (!key) { setErr(explainError({ kind: 'nokey' })); return; }
+    if (key.split('').some((ch) => ch.charCodeAt(0) < 33 || ch.charCodeAt(0) > 126)) { setErr(explainError({ kind: 'badkey' })); return; }
+    const pieces = chunks;
+    const c = new AbortController();
+    ctl.current = c;
+    setBusy(true);
+    const all = [];
+    let k = 0;
+    try {
+      for (k = 0; k < pieces.length; k++) {
+        setProg({ k: k + 1, n: pieces.length, retry: false });
+        const obj = await callJson(ai, buildRelPrompt(pieces[k], persons, { k: k + 1, n: pieces.length }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)));
+        (Array.isArray(obj) ? obj : A(obj && obj.relations)).forEach((it) => all.push(it));
+      }
+      if (!all.length) throw { kind: 'norel' };
+      finish(all);
+    } catch (e) {
+      if (e && e.code === 'cancelled') { if (all.length) setPartial(all); }
+      else {
+        let x;
+        if (e && e.kind === 'norel') x = { title: '관계를 찾지 못했습니다', why: 'AI가 자료에서 인물들 사이의 관계를 찾지 못했습니다.', fix: '인물 설명이나 회차 요약에 인물끼리의 관계가 적혀 있는지 확인하거나, 텍본을 붙여넣어 다시 시도하세요.' };
+        else x = explainError(e);
+        if (pieces.length > 1 && !(e && e.kind === 'norel')) x.why = '총 ' + pieces.length + '개 중 ' + (k + 1) + '번째 조각에서 멈췄습니다. ' + x.why;
+        setErr(x);
+        if (all.length) setPartial(all);
+      }
+    } finally {
+      setBusy(false); setProg(null);
+    }
+  };
+  const close = () => { if (ctl.current && busy) ctl.current.abort(); onClose(); };
+  const toggle = (v, set, label) => (
+    <div className="flex gap-2">
+      <StatusBtn active={v} color={PERI} className="!min-h-[48px]" onClick={() => set(true)}>{label} 사용</StatusBtn>
+      <StatusBtn active={!v} color={SUB} className="!min-h-[48px]" onClick={() => set(false)}>사용 안 함</StatusBtn>
+    </div>
+  );
+  return (
+    <Modal title="관계 자동 생성 (AI)" onClose={close} wide>
+      <div className="space-y-4">
+        <p className="sub text-sm leading-relaxed">설정집의 인물 정보와 회차별 로그, 그리고 붙여넣은 텍본을 읽고 인물들 사이의 주요 관계를 찾아 관계선으로 추가합니다. 기존 관계선은 지우지 않습니다.</p>
+        <Field label="설정집 인물 설명·현재 상태">{toggle(useLore, setUseLore, '설정집')}</Field>
+        <Field label="회차별 로그 (요약·등장인물·메모)">{toggle(useLogs, setUseLogs, '회차 로그')}</Field>
+        <Field label="추가로 읽힐 텍본 (선택)"><textarea className={inputCls + ' leading-relaxed'} rows={6} value={text} onChange={(e) => setText(e.target.value)} placeholder="관계를 더 정확히 찾고 싶다면 원고나 설정 글을 여기에 붙여넣으세요." /></Field>
+        <div className="sub text-sm">읽을 자료 {source.length.toLocaleString('ko-KR')}자{chunks.length > 1 && <span className="font-semibold" style={{ color: GOLD }}> · {chunks.length}개 조각으로 나누어 순서대로 분석합니다.</span>} · 인물 {persons.length}명 · 사용 모델: {ai.model || DEFAULT_MODEL}</div>
+        {!hasKey && (
+          <div className="rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-3 text-sm leading-relaxed" style={{ color: GOLD }}>
+            저장된 API 키가 없습니다. 먼저 API 설정에서 키를 저장해 주세요.
+            <div className="mt-2"><Btn kind="soft" onClick={openSettings} className="!min-h-[44px] text-sm"><Icon name="key" size={16} /> API 설정 열기</Btn></div>
+          </div>
+        )}
+        {err && (
+          <div className="rounded-2xl border border-rose-300/40 bg-rose-400/10 p-4">
+            <div className="text-base font-bold text-rose-200">{err.title}</div>
+            <p className="mt-2 text-base leading-relaxed" style={txt}><b>원인 </b>{err.why}</p>
+            <p className="mt-2 text-base leading-relaxed" style={txt}><b>해결 방법 </b>{err.fix}</p>
+          </div>
+        )}
+        {busy && prog && <ProgressBar prog={prog} />}
+        {partial && !busy && (
+          <div className="rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-3 text-sm leading-relaxed" style={{ color: GOLD }}>
+            여기까지 찾은 관계 {partial.length}개가 있습니다.
+            <div className="mt-2"><Btn kind="soft" onClick={() => finish(partial)} className="!min-h-[44px] text-sm">여기까지만 추가하기</Btn></div>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <Btn onClick={close}>{busy ? '중지하고 닫기' : '닫기'}</Btn>
+          <Btn kind="primary" disabled={busy || !source.trim() || persons.length < 2} onClick={run}><Icon name="sparkles" /> {busy ? '찾는 중…' : '관계 찾아서 추가하기'}</Btn>
+        </div>
+        {persons.length < 2 && <div className="sub text-sm">인물이 2명 이상 있어야 관계를 만들 수 있습니다.</div>}
+      </div>
+    </Modal>
+  );
+}
 /* ---------- 회차별 로그 ---------- */
 function LogTab({ data, setData, edit, setEdit }) {
   const [openId, setOpenId] = useState(null);
@@ -1153,7 +1652,7 @@ function BackupModal({ meta, cur, onImport, onClose, initTab }) {
             <div className="space-y-3 rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-4">
               <div className="text-base font-semibold" style={{ color: GOLD }}>
                 작품 {pending.list.length}개를 찾았습니다: {pending.list.map((p) => p.data.title).join(' / ')}
-                <div className="mt-1 text-sm font-normal" style={{ color: '#E4DDF6' }}>{pending.list.map((p) => '아크 ' + p.data.roadmap.length + ' · 설정 ' + p.data.lore.length + ' · 회차 ' + p.data.logs.length).join('  |  ')}</div>
+                <div className="mt-1 text-sm font-normal" style={{ color: '#E4DDF6' }}>{pending.list.map((p) => '아크 ' + p.data.roadmap.length + ' · 설정 ' + p.data.lore.length + ' · 회차 ' + p.data.logs.length + ' · 관계 ' + p.data.graph.rels.length).join('  |  ')}</div>
               </div>
               <div className="flex gap-2">
                 <StatusBtn active={mode === 'add'} color={PERI} className="!min-h-[48px]" onClick={() => setMode('add')}>{pending.legacy ? '새 작품으로 추가' : '기존 작품은 두고 추가'}</StatusBtn>
@@ -1981,7 +2480,7 @@ function App() {
   const done = data.roadmap.filter((r) => r.status === '완료').length;
   const pct = total ? Math.round((done / total) * 100) : 0;
 
-  const tabs = [['roadmap', '로드맵', 'flag'], ['scan', '텍본 스캔', 'scan'], ['lore', '설정집', 'book'], ['log', '회차별 로그', 'list'], ['resolved', '회수완료', 'check']];
+  const tabs = [['roadmap', '로드맵', 'flag'], ['scan', '텍본 스캔', 'scan'], ['lore', '설정집', 'book'], ['log', '회차별 로그', 'list'], ['resolved', '회수완료', 'check'], ['graph', '관계도', 'users']];
   const doneCount = data.lore.filter(isDone).length;
 
   /* 직접 올린 배너가 없으면 기본 일러스트를 쓴다 */
@@ -2058,6 +2557,7 @@ function App() {
         {tab === 'scan' && <ScanTab data={data} setData={setData} onMakeLog={(draft) => { setLogEdit(draft); setTab('log'); }} ai={ai} openSettings={() => setSettings(true)} onGoTab={setTab} />}
         {tab === 'lore' && <LoreTab data={data} setData={setData} ai={ai} openSettings={() => setSettings(true)} />}
         {tab === 'resolved' && <LoreTab mode="resolved" data={data} setData={setData} />}
+        {tab === 'graph' && <GraphTab data={data} setData={setData} ai={ai} openSettings={() => setSettings(true)} />}
         {tab === 'log' && <LogTab data={data} setData={setData} edit={logEdit} setEdit={setLogEdit} />}
       </main>
 
