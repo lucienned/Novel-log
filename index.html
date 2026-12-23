@@ -540,6 +540,7 @@ const isDone = (l) => l.type === '떡밥·복선' && !!l.resolved;
 function LoreTab({ data, setData, mode = 'active', ai, openSettings }) {
   const done = mode === 'resolved';
   const [imp, setImp] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [impNotice, setImpNotice] = useState('');
   const pool = data.lore.filter((l) => isDone(l) === done);
   const [cat, setCat] = useState('전체');
@@ -580,6 +581,7 @@ function LoreTab({ data, setData, mode = 'active', ai, openSettings }) {
           <span className="sub pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2"><Icon name="search" /></span>
           <input className={inputCls + ' pl-11'} value={q} onChange={(e) => setQ(e.target.value)} placeholder="이름, 특징, 설명으로 검색" />
         </div>
+        {!done && <Btn onClick={() => { setImpNotice(''); setMergeOpen(true); }}><Icon name="users" /> 중복 인물 병합</Btn>}
         {!done && <Btn kind="lav" onClick={() => { setImpNotice(''); setImp(true); }}><Icon name="sparkles" /> 텍본으로 일괄 추가</Btn>}
         {!done && <Btn kind="primary" onClick={() => setEdit(blank())}><Icon name="plus" /> 추가</Btn>}
       </div>
@@ -597,7 +599,7 @@ function LoreTab({ data, setData, mode = 'active', ai, openSettings }) {
               <div className="min-w-0">
                 <Chip color={PERI}>{l.type}</Chip>
                 <h3 className="mt-2 text-lg font-bold leading-snug">{l.name || '(이름 없음)'}</h3>
-                {l.aliases && <div className="sub text-sm opacity-70">별칭: {l.aliases}</div>}
+                {l.aliases && <div className="sub text-sm opacity-70">{l.type === '인물' ? '별명·성·호칭: ' : '별칭: '}{l.aliases}</div>}
               </div>
               <div className="flex gap-2">
                 <IconBtn icon="edit" title="수정" onClick={() => setEdit(l)} />
@@ -639,17 +641,86 @@ function LoreTab({ data, setData, mode = 'active', ai, openSettings }) {
         ))}
       </div>
       {edit && <LoreForm init={edit} onSave={save} onClose={() => setEdit(null)} />}
+      {mergeOpen && <MergeModal data={data} setData={setData} onClose={() => setMergeOpen(false)} onDone={setImpNotice} />}
       {imp && <LoreImportModal data={data} setData={setData} ai={ai} openSettings={openSettings} onClose={() => setImp(false)} onDone={setImpNotice} />}
     </div>
+  );
+}
+/* ---------- 중복 인물 병합 ---------- */
+/* 없앨 인물(drop)을 대표 인물(keep)에 합친다: 이름·별칭은 keep의 별명/호칭으로, 관계선·회차 로그 태그는 keep으로 바꾼다 */
+function mergePersons(d, keepId, dropId) {
+  const keep = d.lore.find((l) => l.id === keepId), drop = d.lore.find((l) => l.id === dropId);
+  if (!keep || !drop || keepId === dropId) return d;
+  const dropKeys = new Set([drop.name, ...S(drop.aliases).split(',')].map(normName).filter(Boolean));
+  const merged = mergeLoreItem(keep, { aliases: [drop.name, drop.aliases].filter(Boolean).join(', '), name: keep.name, affiliation: drop.affiliation, traits: drop.traits, status: drop.status, desc: drop.desc, note: drop.note }, 'enrich');
+  const lore = d.lore.filter((l) => l.id !== dropId).map((l) => (l.id === keepId ? merged : l));
+  const g = normGraph(d.graph), seen = new Set();
+  const rels = g.rels.map((r) => ({ ...r, a: r.a === dropId ? keepId : r.a, b: r.b === dropId ? keepId : r.b })).filter((r) => r.a !== r.b).filter((r) => {
+    const k = [r.a, r.b].sort().join('|') + '|' + normName(r.label) + '|' + r.dir; if (seen.has(k)) return false; seen.add(k); return true;
+  });
+  const pos = { ...g.pos }; delete pos[dropId];
+  const logs = d.logs.map((l) => {
+    if (!l.cast) return l;
+    const out = [], used = new Set();
+    S(l.cast).split(',').map((x) => x.trim()).filter(Boolean).forEach((t) => {
+      const name = dropKeys.has(normName(t)) ? keep.name : t;
+      if (!used.has(normName(name))) { used.add(normName(name)); out.push(name); }
+    });
+    return { ...l, cast: out.join(', ') };
+  });
+  return { ...d, lore, logs, graph: { pos, rels } };
+}
+function MergeModal({ data, setData, onClose, onDone }) {
+  const persons = data.lore.filter((l) => l.type === '인물');
+  const [keepId, setKeepId] = useState('');
+  const [dropId, setDropId] = useState('');
+  const [q, setQ] = useState('');
+  const keep = persons.find((p) => p.id === keepId), drop = persons.find((p) => p.id === dropId);
+  const ok = keep && drop && keepId !== dropId;
+  const g = normGraph(data.graph);
+  const relCount = drop ? g.rels.filter((r) => r.a === dropId || r.b === dropId).length : 0;
+  const dropKeys = drop ? new Set([drop.name, ...S(drop.aliases).split(',')].map(normName).filter(Boolean)) : new Set();
+  const logCount = drop ? data.logs.filter((l) => S(l.cast).split(',').some((t) => dropKeys.has(normName(t)))).length : 0;
+  const shown = (p) => p.name + (S(p.aliases).trim() ? ' (' + S(p.aliases).trim() + ')' : '');
+  const opts = persons.filter((p) => !q.trim() || (p.name + ' ' + S(p.aliases)).toLowerCase().includes(q.trim().toLowerCase()) || p.id === keepId || p.id === dropId);
+  const go = () => {
+    setData((d) => mergePersons(d, keepId, dropId));
+    onDone('「' + drop.name + '」을(를) 「' + keep.name + '」에 합쳤습니다. 이름과 별칭은 별명/호칭에 들어갔고, 관계선 ' + relCount + '개와 회차 로그 ' + logCount + '개가 대표 인물로 바뀌었습니다.');
+    onClose();
+  };
+  return (
+    <Modal title="중복 인물 병합" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="sub text-sm leading-relaxed">같은 인물이 두 장의 카드로 나뉘어 있을 때 하나로 합칩니다. 합쳐서 없앨 인물의 이름과 별칭은 대표 인물의 별명/호칭에 들어가고, 설명·특징·메모도 대표 인물에 덧붙여집니다.</p>
+        <input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} placeholder="인물 이름·별칭으로 목록 좁히기" />
+        <Field label="남길 대표 인물">
+          <select className={inputCls} value={keepId} onChange={(e) => setKeepId(e.target.value)}><option value="">선택</option>{opts.map((p) => <option key={p.id} value={p.id} disabled={p.id === dropId}>{shown(p)}</option>)}</select>
+        </Field>
+        <Field label="합쳐서 없앨 중복 인물">
+          <select className={inputCls} value={dropId} onChange={(e) => setDropId(e.target.value)}><option value="">선택</option>{opts.map((p) => <option key={p.id} value={p.id} disabled={p.id === keepId}>{shown(p)}</option>)}</select>
+        </Field>
+        {ok && (
+          <div className="rounded-xl border border-[#E8C882]/40 bg-[#E8C882]/10 p-3 text-base leading-relaxed" style={{ color: '#E4DDF6' }}>
+            「<b>{drop.name}</b>」카드가 사라지고 「<b>{keep.name}</b>」에 합쳐집니다.
+            <div className="mt-1 text-sm">관계선 {relCount}개와 회차 로그 {logCount}개의 인물 태그가 「{keep.name}」으로 바뀝니다. 되돌릴 수 없으니 필요하면 먼저 [내보내기]로 백업해 두세요.</div>
+          </div>
+        )}
+        {persons.length < 2 && <div className="sub text-sm">인물이 2명 이상 있어야 합칠 수 있습니다.</div>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Btn onClick={onClose}>취소</Btn>
+          <Btn kind="danger" disabled={!ok} onClick={go}>병합하기</Btn>
+        </div>
+      </div>
+    </Modal>
   );
 }
 /* ---------- 설정집 텍본 일괄 가져오기 (AI 자동 분류·병합) ---------- */
 const LORE_CHUNK = 15000;
 const LORE_SCHEMA = {
   items: [
-    { type: '인물', name: '에리타스', aliases: '별칭1, 별칭2', affiliation: '소속', traits: '외모·성격·능력 등 특징', status: '현재 상태(위치, 부상, 감정선 등)', desc: '', note: '', resolved: false },
-    { type: '세계관', name: '용어나 장소 이름', aliases: '', affiliation: '', traits: '', status: '', desc: '설명 1~3문장', note: '', resolved: false },
-    { type: '떡밥·복선', name: '떡밥 이름', aliases: '', affiliation: '', traits: '', status: '', desc: '어떤 복선인지', note: '회수 계획이나 메모', resolved: false },
+    { id: '기존 인물이면 인물 사전의 id, 아니면 빈 문자열', type: '인물', name: '풀네임 (사전에 있으면 사전의 풀네임 그대로)', aliases: ['성', '별명', '호칭'], affiliation: '소속', traits: '외모·성격·능력 등 특징', status: '현재 상태(위치, 부상, 감정선 등)', desc: '', note: '', resolved: false },
+    { id: '', type: '세계관', name: '용어나 장소 이름', aliases: [], affiliation: '', traits: '', status: '', desc: '설명 1~3문장', note: '', resolved: false },
+    { id: '', type: '떡밥·복선', name: '떡밥 이름', aliases: [], affiliation: '', traits: '', status: '', desc: '어떤 복선인지', note: '회수 계획이나 메모', resolved: false },
   ],
 };
 const normName = (v) => S(v).replace(/\s+/g, '').toLowerCase();
@@ -665,7 +736,7 @@ function normType(t) {
 function normLoreItems(o) {
   const list = Array.isArray(o) ? o : A(o && o.items);
   return list.map((it) => ({
-    type: normType(it && it.type), name: S(it && it.name).trim(), aliases: S(it && it.aliases).trim(), affiliation: S(it && it.affiliation).trim(),
+    id: S(it && it.id).trim(), type: normType(it && it.type), name: S(it && it.name).trim(), aliases: aliasStr(it && it.aliases), affiliation: S(it && it.affiliation).trim(),
     traits: S(it && it.traits).trim(), status: S(it && it.status).trim(), desc: S(it && it.desc).trim(), note: S(it && it.note).trim(), resolved: it && it.resolved === true,
   })).filter((it) => it.name);
 }
@@ -676,7 +747,7 @@ const uniqAliases = (a, b, own) => {
 /* mode: enrich(보강) · overwrite(덮어쓰기) · chunk(조각끼리 합치기) */
 function mergeLoreItem(old, nw, mode) {
   const out = { ...old };
-  out.aliases = uniqAliases(old.aliases, nw.aliases, old.name);
+  out.aliases = uniqAliases(old.aliases, [nw.aliases, normName(nw.name) !== normName(old.name) ? nw.name : ''].filter(Boolean).join(', '), old.name);
   const append = (f) => {
     if (!nw[f]) return;
     if (mode === 'overwrite') out[f] = nw[f];
@@ -692,16 +763,27 @@ function mergeLoreItem(old, nw, mode) {
 function mergeExtracted(items) {
   const map = new Map();
   items.forEach((it) => {
-    const key = it.type + '|' + normName(it.name);
+    const key = it.id && it.type === '인물' ? 'id|' + it.id : it.type + '|' + normName(it.name);
     const o = map.get(key);
     if (!o) map.set(key, { ...it });
     else { const m = mergeLoreItem(o, it, 'chunk'); m.resolved = o.resolved || it.resolved; map.set(key, m); }
   });
-  return [...map.values()];
+  /* 같은 인물이 풀네임·성·별명으로 따로 나온 경우 하나로 합친다 */
+  const out = [];
+  [...map.values()].forEach((it) => {
+    const keys = it.type === '인물' ? [it.name, ...it.aliases.split(',')].map(normName).filter(Boolean) : [];
+    const o = keys.length ? out.find((x) => x.type === '인물' && (!x.id || !it.id || x.id === it.id) && [x.name, ...x.aliases.split(',')].map(normName).some((k) => k && keys.includes(k))) : null;
+    if (o) { const m = mergeLoreItem(o, it, 'chunk'); m.id = o.id || it.id; out[out.indexOf(o)] = m; }
+    else out.push(it);
+  });
+  return out;
 }
 function findLoreMatch(lore, it) {
+  if (it.id) { const byId = lore.find((l) => l.id === it.id && l.type === it.type); if (byId) return byId; }
   const keys = [it.name, ...it.aliases.split(',')].map(normName).filter(Boolean);
-  return lore.find((l) => l.type === it.type && [l.name, ...S(l.aliases).split(',')].map(normName).some((k) => k && keys.includes(k))) || null;
+  const exact = lore.find((l) => l.type === it.type && [l.name, ...S(l.aliases).split(',')].map(normName).some((k) => k && keys.includes(k)));
+  if (exact) return exact;
+  return it.type === '인물' ? tokenMatch(lore.filter((l) => l.type === '인물'), [normName(it.name)]) : null;
 }
 /* 기존 설정집은 지우지 않는다. 같은 이름이면 mode에 따라 병합하고, 없으면 새로 추가한다 */
 function applyLoreImport(lore, items, mode) {
@@ -720,7 +802,7 @@ function applyLoreImport(lore, items, mode) {
   return { lore: next, added, updated, kept };
 }
 function buildLorePrompt(text, existing, info) {
-  const byType = TYPES.map((t) => {
+  const byType = TYPES.filter((t) => t !== '인물').map((t) => {
     const names = existing.filter((l) => l.type === t).map((l) => l.name).filter(Boolean).slice(0, 150);
     return names.length ? t + ': ' + names.join(', ') : '';
   }).filter(Boolean).join(NL);
@@ -731,7 +813,10 @@ function buildLorePrompt(text, existing, info) {
     '- 세계관: 장소, 역사, 규칙, 용어. 세력·소속: 조직, 가문, 국가, 집단. 능력·아이템: 능력, 마법, 도구, 무기. 이 분류들은 desc(설명)에 쓰세요.',
     '- 떡밥·복선: 아직 풀리지 않았거나 풀릴 예정인 비밀·복선. desc에 어떤 복선인지, note에 회수 계획이 있으면 쓰세요. 텍본에 이미 회수되었다고 분명히 적힌 경우에만 resolved를 true로 하세요.',
     '규칙: 텍본에 실제로 있는 내용만 쓰고 지어내지 마세요. 이름은 텍본의 표기 그대로 쓰고, 같은 대상이 여러 번 나오면 하나의 항목으로 합치세요. 별칭이 있으면 aliases에 쉼표로 쓰세요. 값이 없으면 빈 문자열로 두세요. 각 값은 핵심만 간결하게 1~3문장으로 쓰세요. 모든 값은 한국어입니다.',
-    byType ? '이미 설정집에 있는 항목 이름입니다. 같은 대상이면 아래 표기를 그대로 name에 쓰세요.' + NL + byType : '',
+    NAME_RULES,
+    '[인물 사전]',
+    castDict(existing),
+    byType ? '인물 외 항목 중 이미 설정집에 있는 이름입니다. 같은 대상이면 아래 표기를 그대로 name에 쓰세요.' + NL + byType : '',
     info.n > 1 ? '이 텍본은 긴 자료를 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에 나온 항목만 정리하세요.' : '',
     '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시입니다.',
     JSON.stringify(LORE_SCHEMA, null, 2),
@@ -787,7 +872,7 @@ function LoreImportModal({ data, setData, ai, openSettings, onClose, onDone }) {
     try {
       for (k = 0; k < pieces.length; k++) {
         setProg({ k: k + 1, n: pieces.length, retry: false });
-        const obj = await callJson(ai, buildLorePrompt(pieces[k], dataRef.current.lore, { k: k + 1, n: pieces.length }), c.signal, 12000, () => setProg((p) => (p ? { ...p, retry: true } : p)));
+        const obj = await callJson(ai, buildLorePrompt(pieces[k], dataRef.current.lore, { k: k + 1, n: pieces.length }), c.signal, 12000, () => setProg((p) => (p ? { ...p, retry: true } : p)), NAME_SYSTEM);
         normLoreItems(obj).forEach((it) => all.push(it));
       }
       if (!all.length) throw { kind: 'noitems' };
@@ -869,7 +954,7 @@ function LoreForm({ init, onSave, onClose }) {
           <select className={inputCls} value={f.type} onChange={set('type')}>{TYPES.map((t) => <option key={t}>{t}</option>)}</select>
         </Field>
         <Field label="이름"><input className={inputCls} value={f.name} onChange={set('name')} /></Field>
-        <Field label="별칭 (스캔 키워드, 쉼표로 구분)"><input className={inputCls} value={f.aliases} onChange={set('aliases')} placeholder="예: 별명, 직함" /></Field>
+        <Field label={f.type === '인물' ? '별명 / 성 / 호칭 (쉼표로 구분)' : '별칭 (스캔 키워드, 쉼표로 구분)'}><input className={inputCls} value={f.aliases} onChange={set('aliases')} placeholder={f.type === '인물' ? '예: 테오, 보크, 보크 후작' : '예: 다른 이름'} /></Field>
         {f.type === '인물' ? (
           <>
             <Field label="소속"><input className={inputCls} value={f.affiliation} onChange={set('affiliation')} /></Field>
@@ -1249,19 +1334,19 @@ function GraphTab({ data, setData, ai, openSettings }) {
     </div>
   );
 }
-const REL_SCHEMA = { relations: [{ a: '인물 이름', b: '다른 인물 이름', label: '약혼', direction: 'both', kind: '연애', evidence: '텍본 속 근거 한 줄' }, { a: '스승 이름', b: '제자 이름', label: '스승', direction: 'a_to_b', kind: '우호', evidence: '' }] };
+const REL_SCHEMA = { relations: [{ a: '인물 사전의 풀네임', b: '다른 인물의 풀네임', label: '약혼', direction: 'both', kind: '연애', evidence: '텍본 속 근거 한 줄' }, { a: '스승 이름', b: '제자 이름', label: '스승', direction: 'a_to_b', kind: '우호', evidence: '' }] };
 function buildRelPrompt(text, persons, info) {
-  const names = persons.slice(0, 200).map((p) => p.name + (p.aliases ? ' (별칭: ' + p.aliases + ')' : '')).join(NL);
   return [
     '당신은 한국 웹소설 작가를 돕는 꼼꼼한 편집 보조자입니다. 아래 [자료]를 읽고 [인물 목록]에 있는 인물들 사이의 주요 관계를 뽑아 주세요.',
     '규칙:',
-    '- a와 b는 반드시 [인물 목록]에 있는 이름(본이름)을 그대로 쓰세요. 목록에 없는 인물과의 관계는 만들지 마세요.',
+    NAME_RULES,
+    '- a와 b에는 [인물 사전]의 풀네임(또는 id)을 그대로 쓰세요. 자료에 성·호칭·별명으로만 나오더라도 사전과 대조해 풀네임으로 바꿔 쓰고, 사전에 없는 인물과의 관계는 만들지 마세요.',
     '- 자료에 근거가 있는 관계만 쓰고 지어내지 마세요. 사소하거나 불확실한 관계는 빼세요. 같은 두 사람의 같은 관계는 한 번만 쓰세요.',
     '- label은 2~8자 안팎의 짧은 말(예: 약혼, 스승-제자, 비밀 협력, 숙적)로 쓰세요.',
     '- direction은 서로 대등한 관계면 both, 한쪽에서 다른 쪽으로 향하는 관계(스승→제자, 짝사랑 등)면 a_to_b (이때 a가 출발점)로 쓰세요.',
     '- kind는 우호 / 연애 / 가족 / 적대 / 중립 중 하나입니다.',
     '- evidence에는 근거를 30자 안팎으로 쓰세요. 모든 값은 한국어입니다.',
-    '[인물 목록]', names, '',
+    '[인물 사전]', castDict(persons), '',
     info.n > 1 ? '이 자료는 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에서 확인되는 관계만 쓰세요.' : '',
     '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시입니다.',
     JSON.stringify(REL_SCHEMA, null, 2), '',
@@ -1299,6 +1384,7 @@ function RelAiModal({ data, persons, setData, ai, openSettings, onClose, onDone 
 
   const toRels = (items) => {
     const idx = new Map();
+    persons.forEach((p) => { idx.set(normName(p.id), p.id); });
     persons.forEach((p) => [p.name, ...S(p.aliases).split(',')].forEach((n) => { const k = normName(n); if (k && !idx.has(k)) idx.set(k, p.id); }));
     const out = []; let skipped = 0;
     items.forEach((it) => {
@@ -1332,7 +1418,7 @@ function RelAiModal({ data, persons, setData, ai, openSettings, onClose, onDone 
     try {
       for (k = 0; k < pieces.length; k++) {
         setProg({ k: k + 1, n: pieces.length, retry: false });
-        const obj = await callJson(ai, buildRelPrompt(pieces[k], persons, { k: k + 1, n: pieces.length }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)));
+        const obj = await callJson(ai, buildRelPrompt(pieces[k], persons, { k: k + 1, n: pieces.length }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)), NAME_SYSTEM);
         (Array.isArray(obj) ? obj : A(obj && obj.relations)).forEach((it) => all.push(it));
       }
       if (!all.length) throw { kind: 'norel' };
@@ -1677,10 +1763,36 @@ const NL = String.fromCharCode(10);
 const S = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const A = (v) => (Array.isArray(v) ? v : []);
 
+/* ---------- 동일 인물 매칭 규칙 · 인물 사전 ---------- */
+const NAME_RULES = '[동일 인물 매칭 규칙] 로맨스 판타지·서양풍 이름은 한 인물이 여러 방식으로 불립니다. (1) 성(Last name)만 부르거나, (2) 작위·직함(공작, 후작, 백작, 교수, 단장 등)에 성이나 이름을 붙여 부르거나, (3) 애칭·별명·줄임말로 부르는 경우에는 반드시 [인물 사전]의 풀네임·별명/호칭과 대조해서 같은 인물이면 동일 인물로 취급하세요. 기존 인물과 같다고 판단되면 새 인물을 만들지 말고, 사전의 풀네임을 name으로 통일하고 사전의 id를 그대로 쓰세요. 사전에 없는 새 인물이면 풀네임이 본문에 있을 때 풀네임을 대표 이름(name)으로 쓰고, 본문에 나온 성·별명·애칭·호칭은 모두 aliases 배열에 담으세요. 다만 같은 성을 쓰는 가족처럼 서로 다른 인물일 수 있으니, 근거가 뚜렷할 때만 동일 인물로 보세요.';
+function castDict(lore) {
+  const list = lore.filter((l) => l.type === '인물' && S(l.name).trim()).slice(0, 250).map((l) => ({ id: l.id, 풀네임: l.name, 별명호칭: S(l.aliases).split(',').map((x) => x.trim()).filter(Boolean) }));
+  return list.length ? JSON.stringify(list) : '(아직 등록된 인물이 없습니다)';
+}
+const aliasStr = (v) => (Array.isArray(v) ? v.map(S).map((x) => x.trim()).filter(Boolean).join(', ') : S(v).trim());
+/* 풀네임(띄어쓰기 있는 이름)의 한 토막(이름 또는 성)만 불린 경우: 그 토막을 가진 인물이 딱 한 명일 때만 같은 인물로 본다 */
+function tokenMatch(persons, keys) {
+  const singles = keys.filter((k) => k);
+  if (!singles.length) return null;
+  const hits = persons.filter((l) => {
+    const parts = S(l.name).trim().split(/[\s·]+/).filter(Boolean);
+    return parts.length >= 2 && parts.some((t) => singles.includes(normName(t)));
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+/* AI가 돌려준 인물 하나를 설정집의 기존 인물과 대조한다 (id 우선, 그다음 이름·별명) */
+function matchPerson(lore, c) {
+  const persons = lore.filter((l) => l.type === '인물');
+  if (c && c.id) { const m = persons.find((l) => l.id === c.id); if (m) return m; }
+  const keys = [c && c.name, ...aliasStr(c && c.aliases).split(',')].map(normName).filter(Boolean);
+  if (!keys.length) return null;
+  return persons.find((l) => [l.name, ...S(l.aliases).split(',')].map(normName).some((k) => k && keys.includes(k))) || tokenMatch(persons, keys.filter((k) => k === normName(c && c.name))) || null;
+}
 /* ---------- 긴 텍본 자동 분할 · JSON 안정화 ---------- */
 const CHUNK_SIZE = 18000;
 const JSON_SYSTEM = '당신은 JSON 데이터만 출력하는 분석 엔진입니다. 응답은 반드시 순수 JSON 객체 하나여야 합니다. 마크다운 코드블록(```json 등)을 절대 쓰지 말고, 앞뒤에 인사말이나 부연 설명도 쓰지 마세요. 응답의 첫 글자는 반드시 { 이고 마지막 글자는 반드시 } 입니다. 문자열 안의 큰따옴표는 \\" 로 이스케이프하고, 줄바꿈은 실제 줄바꿈 대신 \\n 으로 쓰세요.';
 const JSON_TAIL = '※ 마크다운 코드블록(```json)이나 부연 설명 없이, 순수 JSON 객체 하나만 출력하세요. 첫 글자는 { 로 시작하고 마지막 글자는 } 로 끝나야 합니다.';
+const NAME_SYSTEM = JSON_SYSTEM + ' ' + NAME_RULES;
 function splitText(text, size) {
   size = size || CHUNK_SIZE;
   const t = String(text || '').replace(/\r\n?/g, NL).trim();
@@ -1771,13 +1883,13 @@ function loadAi() {
   return { apiKey: '', model: DEFAULT_MODEL };
 }
 function findLore(lore, name, type) {
-  const n = S(name).trim();
+  const n = normName(name);
   if (!n) return null;
-  return lore.find((l) => l.type === type && kwsOf(l).includes(n)) || null;
+  return lore.find((l) => l.type === type && kwsOf(l).some((k) => normName(k) === n)) || null;
 }
 const SCHEMA = {
   summary: ['이번 화 요약 1줄', '요약 2줄', '요약 3줄'],
-  characters: [{ name: '인물 이름', status: '현재 상태 한 줄 (위치, 부상, 감정선)', change: '이번 화에서 달라진 점' }],
+  characters: [{ id: '기존 인물이면 인물 사전의 id, 새 인물이면 빈 문자열', name: '풀네임 (사전에 있으면 사전의 풀네임 그대로)', aliases: ['본문에 나온 성·별명·애칭·호칭'], status: '현재 상태 한 줄 (위치, 부상, 감정선)', change: '이번 화에서 달라진 점' }],
   foreshadowing: {
     resolved: [{ name: '설정집의 미회수 떡밥 이름', evidence: '회수된 근거 장면' }],
     new: [{ name: '새로 등장한 떡밥 이름 (짧게)', description: '어떤 복선인지', evidence: '텍본 속 근거 장면' }],
@@ -1795,6 +1907,10 @@ function buildPrompt(text, data, info) {
   return [
     '당신은 한국 웹소설 작가를 돕는 꼼꼼한 편집 보조자입니다. 아래 [텍본]은 작가가 올린 이번 화 원고이고, [설정집]과 [로드맵]은 작가가 정리해 둔 데이터입니다.',
     '텍본에 실제로 나온 내용만 근거로 분석하세요. 근거가 없으면 추측하지 말고 비워 두세요. 모든 값은 한국어로 쓰세요.',
+    NAME_RULES,
+    '[인물 사전]',
+    castDict(data.lore),
+    '',
     '인물 이름은 설정집에 있으면 설정집 표기 그대로 쓰고, 회수된 떡밥의 name은 설정집에 있는 미회수 떡밥 이름과 정확히 같게 쓰세요.',
     info.n > 1 ? '이 텍본은 긴 원고를 ' + info.n + '조각으로 나눈 것 중 ' + info.k + '번째 조각입니다. 이 조각에 나온 내용만 분석하세요.' + (info.prev ? ' 바로 앞 조각의 요약: ' + info.prev : '') : '',
     '반드시 아래 형식의 JSON 객체 하나만 출력하세요. 마크다운 코드블록(```json)이나 부연 설명은 절대 붙이지 마세요. 아래는 형식 예시이며 값은 실제 분석으로 채웁니다.',
@@ -1812,7 +1928,7 @@ function buildPrompt(text, data, info) {
     JSON_TAIL,
   ].join(NL);
 }
-async function callRaw(ai, prompt, signal, maxTokens) {
+async function callRaw(ai, prompt, signal, maxTokens, system) {
   let res;
   try {
     res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -1823,7 +1939,7 @@ async function callRaw(ai, prompt, signal, maxTokens) {
         'anthropic-version': '2023-06-01',
         'anthropic-dangerous-direct-browser-access': 'true',
       },
-      body: JSON.stringify({ model: (ai.model || '').trim() || DEFAULT_MODEL, max_tokens: maxTokens || 8192, system: JSON_SYSTEM, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model: (ai.model || '').trim() || DEFAULT_MODEL, max_tokens: maxTokens || 8192, system: system || JSON_SYSTEM, messages: [{ role: 'user', content: prompt }] }),
     });
   } catch (e) {
     if (e && e.name === 'AbortError') throw { code: 'cancelled' };
@@ -1835,7 +1951,7 @@ async function callRaw(ai, prompt, signal, maxTokens) {
   return { text: A(body && body.content).filter((c) => c.type === 'text').map((c) => c.text).join(''), stop: (body && body.stop_reason) || '' };
 }
 /* 호출 + JSON 파싱. 읽지 못하면 1회 자동 재시도하고, 일시적인 서버 오류(429·5xx)도 1회 다시 시도한다 */
-async function callJson(ai, prompt, signal, maxTokens, onRetry) {
+async function callJson(ai, prompt, signal, maxTokens, onRetry, system) {
   let lastTrunc = false;
   for (let t = 0; t < 2; t++) {
     let p = prompt;
@@ -1845,9 +1961,9 @@ async function callJson(ai, prompt, signal, maxTokens, onRetry) {
     }
     let r;
     try {
-      try { r = await callRaw(ai, p, signal, maxTokens); }
+      try { r = await callRaw(ai, p, signal, maxTokens, system); }
       catch (e) {
-        if (e && e.kind === 'http' && (e.status === 429 || e.status >= 500)) { await sleepMs(4000, signal); r = await callRaw(ai, p, signal, maxTokens); }
+        if (e && e.kind === 'http' && (e.status === 429 || e.status >= 500)) { await sleepMs(4000, signal); r = await callRaw(ai, p, signal, maxTokens, system); }
         else throw e;
       }
     } catch (e) { throw e; }
@@ -1865,7 +1981,7 @@ function mergeResults(list) {
   list.forEach((r) => r.characters.forEach((c) => {
     const key = c.name.trim(), o = chars.get(key);
     if (!o) chars.set(key, { ...c });
-    else chars.set(key, { name: o.name, status: c.status || o.status, change: [o.change, c.change].filter(Boolean).join(' → ') });
+    else chars.set(key, { id: o.id || c.id, name: o.name, aliases: uniqAliases(o.aliases, c.aliases, o.name), status: c.status || o.status, change: [o.change, c.change].filter(Boolean).join(' → ') });
   }));
   const resolved = new Map(), fresh = new Map();
   list.forEach((r) => {
@@ -1886,13 +2002,23 @@ function normalizeResult(o) {
   const sum = typeof o.summary === 'string' ? o.summary.split(NL) : A(o.summary);
   return {
     summary: sum.map(S).filter((x) => x.trim()).slice(0, 3),
-    characters: A(o.characters).map((c) => ({ name: S(c && c.name), status: S(c && c.status), change: S(c && c.change) })).filter((c) => c.name.trim()),
+    characters: A(o.characters).map((c) => ({ id: S(c && c.id).trim(), name: S(c && c.name), aliases: aliasStr(c && c.aliases), status: S(c && c.status), change: S(c && c.change) })).filter((c) => c.name.trim()),
     foreshadowing: {
       resolved: A(f.resolved).map((x) => ({ name: S(x && x.name), evidence: S(x && x.evidence) })).filter((x) => x.name.trim()),
       new: A(f.new).map((x) => ({ name: S(x && x.name), description: S(x && x.description), evidence: S(x && x.evidence) })).filter((x) => x.name.trim()),
     },
     roadmap: { current_arc: S(r.current_arc), progress: S(r.progress), next: A(r.next).map(S).filter((x) => x.trim()) },
   };
+}
+/* 인물 사전과 대조해 이름을 풀네임으로 통일하고, 사전에 없는 별명은 따로 모아 둔다 */
+function canonResult(r, lore) {
+  return { ...r, characters: r.characters.map((c) => {
+    const m = matchPerson(lore, c);
+    if (!m) return c;
+    const known = new Set([m.name, ...S(m.aliases).split(',')].map(normName));
+    const extra = [c.name, ...c.aliases.split(',')].map((x) => x.trim()).filter((x) => x && !known.has(normName(x))).join(', ');
+    return { ...c, id: m.id, name: m.name, aliases: extra };
+  }) };
 }
 function explainError(e) {
   if (e instanceof Error) return { title: '답변을 읽지 못했습니다', why: (e.truncated ? 'AI의 답변이 길이 제한에 걸려 중간에 끊겼습니다.' : 'AI의 답변이 정해진 JSON 형식이 아니었습니다.') + ' 자동으로 한 번 더 시도했지만 같은 결과였습니다.', fix: '버튼을 한 번 더 눌러 보세요. 계속 안 되면 텍본을 조금 줄이거나 나누어 올려 보세요.' };
@@ -1940,6 +2066,8 @@ function AiPanel({ text, data, setData, nextNo, ai, openSettings, goLog }) {
   const mark = (k) => setApplied((a) => ({ ...a, [k]: true }));
   const [prog, setProg] = useState(null);
   const chunks = useMemo(() => splitText(text), [text]);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
   const run = async () => {
     setErr(null); setResult(null); setApplied({});
@@ -1955,8 +2083,8 @@ function AiPanel({ text, data, setData, nextNo, ai, openSettings, goLog }) {
     try {
       for (k = 0; k < pieces.length; k++) {
         setProg({ k: k + 1, n: pieces.length, retry: false });
-        const obj = await callJson(ai, buildPrompt(pieces[k], data, { k: k + 1, n: pieces.length, prev }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)));
-        const r = normalizeResult(obj);
+        const obj = await callJson(ai, buildPrompt(pieces[k], dataRef.current, { k: k + 1, n: pieces.length, prev }), c.signal, 8192, () => setProg((p) => (p ? { ...p, retry: true } : p)), NAME_SYSTEM);
+        const r = canonResult(normalizeResult(obj), dataRef.current.lore);
         parts.push(r);
         prev = r.summary.join(' ');
       }
@@ -1986,13 +2114,15 @@ function AiPanel({ text, data, setData, nextNo, ai, openSettings, goLog }) {
   const applyChars = () => {
     setData((d) => ({ ...d, lore: d.lore.map((l) => {
       if (l.type !== '인물') return l;
-      const c = result.characters.find((x) => kwsOf(l).includes(x.name.trim()));
-      return c && c.status ? { ...l, status: c.status } : l;
+      const c = result.characters.find((x) => x.id === l.id || kwsOf(l).some((k) => normName(k) === normName(x.name)));
+      if (!c) return l;
+      const al = uniqAliases(l.aliases, c.aliases, l.name);
+      return { ...l, status: c.status || l.status, aliases: al };
     }) }));
     mark('chars');
   };
   const addPerson = (c) => {
-    setData((d) => ({ ...d, lore: [...d.lore, { id: uid(), type: '인물', name: c.name.trim(), aliases: '', affiliation: '', traits: '', status: c.status, desc: '', note: '', resolved: false }] }));
+    setData((d) => (matchPerson(d.lore, c) ? d : { ...d, lore: [...d.lore, { id: uid(), type: '인물', name: c.name.trim(), aliases: uniqAliases('', c.aliases, c.name), affiliation: '', traits: '', status: c.status, desc: '', note: '', resolved: false }] }));
     mark('p:' + c.name);
   };
   const applyFore = () => {
